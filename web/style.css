@@ -1,0 +1,133 @@
+/* Colours and rules follow docs/visual.md. */
+:root {
+  color-scheme: dark;
+  --field: #090a0c;
+  --ink: #f3f1ea;
+  --mute: #aaa9a4;
+  --line: #34373a;
+  --well: #1c1e21;
+  --rest: #d6b889;
+  --dawn: 0.12;
+}
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--field);
+  color: var(--ink);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: clip;
+}
+
+/* The horizon is ambient. It never shows progress toward an end. */
+.sky {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: -1;
+  mask: radial-gradient(ellipse max(48vw, 22rem) 46vh at 50% 66vh, #000 20%, transparent);
+}
+.planet {
+  position: absolute;
+  top: 66vh;
+  left: 50%;
+  width: max(220vw, 1800px);
+  aspect-ratio: 1;
+  translate: -50% 0;
+  border-radius: 50%;
+  background: #101114;
+}
+.planet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  opacity: var(--dawn);
+  transition: opacity 0.6s;
+  background: radial-gradient(ellipse 20% 6% at 50% 0, #d6b88955, transparent);
+  box-shadow: 0 -1px 3px #fff6e4, 0 -5px 26px #d6b889, 0 -24px 110px #846e4e;
+}
+[data-phase="prime"] { --dawn: 0.45; }
+[data-phase="focus"] { --dawn: 1; }
+[data-phase="break"] { --dawn: 0.6; }
+[data-phase="recall"] { --dawn: 0.3; }
+[data-phase="paused"] { --dawn: 0.5; }
+
+main {
+  min-height: 100vh;
+  min-height: 100dvh;
+  max-width: 40rem;
+  margin: auto;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  display: flex;
+  flex-direction: column;
+}
+header, footer, nav, .row, #actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+header, footer { justify-content: space-between; }
+header p, footer, .empty, #data p, li small { color: var(--mute); }
+p, h1 { margin: 0; }
+section { flex: 1; display: flex; flex-direction: column; gap: 1rem; padding: clamp(1.5rem, 9vh, 6rem) 0 1.5rem; }
+h1, #prompt { font-size: clamp(1.5rem, 5vw, 2rem); font-weight: 400; line-height: 1.2; overflow-wrap: anywhere; }
+h1:focus { outline: none; }
+#clock {
+  font-size: clamp(4rem, 19vw, 7rem);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+#app[data-timed] #clock { font-size: clamp(3rem, 13vw, 4.5rem); }
+#earned { color: var(--rest); }
+#ring { height: 2px; background: var(--line); }
+#ring span { display: block; height: 100%; background: var(--ink); transform-origin: left; }
+[data-phase="break"] #ring span { background: var(--rest); }
+
+form label { display: block; color: var(--mute); margin-bottom: 0.25rem; }
+input {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.25rem 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--mute);
+  border-radius: 0;
+  color: inherit;
+  font: inherit;
+  font-size: clamp(1.25rem, 4.5vw, 1.75rem);
+}
+input:focus { outline: none; border-color: var(--ink); box-shadow: 0 1px 0 var(--ink); }
+
+button {
+  min-height: 3rem;
+  padding: 0.5rem 1.25rem;
+  border-radius: 14px;
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--field);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s;
+}
+button:hover { background: #fff; }
+button:focus-visible { outline: 2px solid var(--rest); outline-offset: 3px; }
+.quiet, #secondary, [data-phase="focus"] #primary {
+  background: #1c1e21cc;
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 400;
+}
+.quiet:hover, #secondary:hover, [data-phase="focus"] #primary:hover { background: var(--line); }
+[data-phase="focus"] #primary { color: var(--rest); }
+.quiet { min-height: 2.75rem; padding: 0.25rem 0.9rem; border-radius: 12px; }
+#actions { margin-top: auto; justify-content: space-between; }
+#actions #primary:first-child, #secondary[hidden] + #primary { margin-left: auto; }
+
+ul, ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+#history li, #facts { background: #1c1e21cc; border-radius: 14px; padding: 1rem; }
+#history li { display: grid; gap: 0.5rem; overflow-wrap: anywhere; }
+#facts li { display: flex; justify-content: space-between; gap: 1rem; }
+#facts li span:last-child { text-align: right; overflow-wrap: anywhere; }
+.rest { color: var(--rest); }
+#notice { min-height: 1.5rem; color: var(--rest); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

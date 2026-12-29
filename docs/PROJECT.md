@@ -400,6 +400,7 @@ Pause exists only as **recovery**:
 | **iPhone** | Native loop implemented; separate local variant in build 5 source ([`iphone.md`](iphone.md)) | Local personal use; private sync remains available in the entitled target |
 | **Home Screen widget** | Implemented for the entitled iPhone target ([`widget.md`](widget.md)); excluded from the local variant | Glance; not the product |
 | **Focus Live Activity** | Read-only reminder in the build 5 source in Flowmo Local's Dynamic Island and Lock Screen | Glance; never a session controller |
+| **Browser** | The same loop in one page, in source only ([`web/README.md`](../web/README.md)); its own store in that browser | The way to try Flowmo without installing it |
 
 ### Current delivery scope
 

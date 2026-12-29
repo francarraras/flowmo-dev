@@ -27,6 +27,10 @@ Deleting the app removes its container, so export first to keep a copy. Flowmo's
 local-only mode does not configure or disable the operating system's device
 backup service.
 
+The browser version keeps the same kinds of session data in that browser's local
+storage and makes no network request after its own files load. Its **Data** panel
+exports or deletes it. Clearing the browser's site data also removes it.
+
 Mac and iPhone also keep a tutorial-completion version in the app's local
 preferences, so skipping or finishing the introduction prevents automatic
 repetition. This preference contains no session content, is not added to
