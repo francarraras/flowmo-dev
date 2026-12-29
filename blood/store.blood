@@ -1,0 +1,56 @@
+/// Flowmo 2.0's one file: the session in progress, History and preferences, as readable JSON.
+namespace flowmo.store
+
+pub const VERSION: u64 = 1
+
+@derive(std.Json)
+pub struct World {
+    pub version: u64 = VERSION
+    pub loop_state: flowmo.engine.Loop = flowmo.engine.Loop {}
+    pub guarded: Vec<flowmo.guard.Chosen> = []
+    pub on_top: bool = false
+    /// Last time Flowmo was known to be running, so a crash cannot add time to a session.
+    pub seen_ms: i64 = 0
+}
+
+/// What opening the file found.
+pub struct Opened {
+    pub world: flowmo.store.World
+    /// Where an unreadable file was moved, so nothing the person wrote is thrown away.
+    pub set_aside: Option<str> = .None
+}
+
+/// The file exists but must not be replaced: it could not be read or moved, or a newer Flowmo wrote it.
+@derive(Copy, Eq, Show)
+pub struct Locked {}
+
+pub fn file_in(dir: str) -> str { "${dir}/world.json" }
+
+/// Reads the saved world. A missing file is a fresh start; a damaged one is renamed, never deleted.
+pub fn open(dir: str, now: i64) -> flowmo.store.Opened needs { std.sys.Fs } fails { flowmo.store.Locked } {
+    let path = file_in(dir)
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => fail flowmo.store.Locked {} }
+    if !there { return flowmo.store.Opened { world: flowmo.store.World {} } }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail flowmo.store.Locked {} }
+    let parsed = try { Option.Some(std.json.decode_bytes<flowmo.store.World>(bytes)?) } catch { std.json.Bad { .. } => .None }
+    if move parsed is .Some(w) {
+        if w.version > VERSION { fail flowmo.store.Locked {} }
+        return flowmo.store.Opened { world: move w }
+    }
+    let aside = "${dir}/world-damaged-${now}.json"
+    try { std.sys.Fs.rename(path, aside)? } catch { std.sys.IoError { .. } => fail flowmo.store.Locked {} }
+    flowmo.store.Opened { world: flowmo.store.World {}, set_aside: .Some(move aside) }
+}
+
+/// Replaces the file in one step, so a crash leaves either the old one or the new one.
+pub fn save(dir: str, w: flowmo.store.World) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(file_in(dir), std.json.encode(w))?
+}
+
+/// Freezes a session that was running when Flowmo last stopped, at the last moment it was seen.
+/// Time away never counts.
+pub fn World.recover(mut w: flowmo.store.World) {
+    let began = if w.loop_state.live is .Some(l) { l.phase_started_ms } else { return }
+    let _ = try w.loop_state.apply(.PauseForRecovery, std.num.max(w.seen_ms, began))
+}

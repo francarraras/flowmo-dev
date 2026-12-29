@@ -1,0 +1,255 @@
+/// The Flowmo session rules. Pure: every function takes the time it should use, so the same
+/// code runs in the app, in tests and against `contract/session-loop.json`.
+///
+/// Times are wall-clock milliseconds. A phase stores when it began, never how long it has run,
+/// so a missed tick, a slow frame or a relaunch cannot change a clock.
+namespace flowmo.engine
+
+pub const PRIME_MS: i64 = 120_000
+pub const RECALL_MS: i64 = 180_000
+/// A break lasts one fifth of the focus that earned it.
+pub const BREAK_RATIO: i64 = 5
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Phase { Prime, Focus, Break, Recall, CloseBeat }
+
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    NothingRunning
+    AlreadyRunning
+    NotFocus
+    CannotCapture
+    NotPaused
+    CannotSetRecallText
+    EmptyCapture
+    RecoveryPaused
+}
+
+/// The session in progress.
+@derive(Eq, std.Json)
+pub struct Live {
+    pub intention: str
+    pub phase: flowmo.engine.Phase
+    pub started_ms: i64
+    pub phase_started_ms: i64
+    /// Focus length, set when Focus ends.
+    pub focus_ms: i64 = 0
+    pub break_ms: i64 = 0
+    pub captures: Vec<str> = []
+    pub next_step: str = ""
+    /// Time already spent in the phase when a quit, crash or sleep froze it.
+    pub frozen_ms: Option<i64> = .None
+}
+
+/// A finished session, as History keeps it.
+@derive(Eq, std.Json)
+pub struct Session {
+    pub intention: str
+    pub started_ms: i64
+    pub ended_ms: i64
+    pub focus_ms: i64
+    pub break_ms: i64
+    pub captures: Vec<str> = []
+    pub next_step: Option<str> = .None
+}
+
+@derive(Eq, std.Json)
+pub struct Loop {
+    pub live: Option<flowmo.engine.Live> = .None
+    pub sessions: Vec<flowmo.engine.Session> = []
+}
+
+pub enum Event {
+    Start(str)
+    Skip
+    StopFocus
+    Capture(str)
+    SetRecallText(str)
+    PauseForRecovery
+    Continue
+    Restart
+    Cancel
+}
+
+pub fn earned_break(focus_ms: i64) -> i64 { std.num.max(focus_ms, 0) / BREAK_RATIO }
+
+/// Planned length of the current phase. Focus and the close beat have none.
+pub fn Live.duration(l: flowmo.engine.Live) -> Option<i64> {
+    match l.phase {
+        .Prime => .Some(PRIME_MS)
+        .Break => .Some(l.break_ms)
+        .Recall => .Some(RECALL_MS)
+        .Focus | .CloseBeat => .None
+    }
+}
+
+/// Time spent in the current phase. A clock set backwards reads as zero, never negative.
+pub fn Live.elapsed(l: flowmo.engine.Live, now: i64) -> i64 {
+    if l.frozen_ms is .Some(ms) { return ms }
+    std.num.max(now - l.phase_started_ms, 0)
+}
+
+pub fn Live.remaining(l: flowmo.engine.Live, now: i64) -> i64 {
+    match l.duration() {
+        .Some(d) => std.num.max(d - l.elapsed(now), 0)
+        .None => 0
+    }
+}
+
+/// Focus so far while focusing, or the finished length afterwards.
+pub fn Live.focus(l: flowmo.engine.Live, now: i64) -> i64 {
+    if l.phase is .Focus { l.elapsed(now) } else { l.focus_ms }
+}
+
+pub fn Live.is_paused(l: flowmo.engine.Live) -> bool { l.frozen_ms is .Some(_) }
+
+/// True while chosen apps should stay away: Focus that is actually running.
+pub fn Loop.guarding(s: flowmo.engine.Loop) -> bool {
+    if s.live is .Some(l) { l.phase is .Focus && !l.is_paused() } else { false }
+}
+
+priv fn Live.enter(mut l: flowmo.engine.Live, phase: flowmo.engine.Phase, at: i64) {
+    l.phase = phase
+    l.phase_started_ms = at
+}
+
+priv fn Live.end_focus(mut l: flowmo.engine.Live, now: i64) {
+    l.focus_ms = l.elapsed(now)
+    l.break_ms = earned_break(l.focus_ms)
+    l.enter(.Break, now)
+}
+
+/// Moves timed phases on, each from its own deadline rather than from `now`. Focus never ends by
+/// itself, and the close beat waits to be read.
+pub fn Live.sync(mut l: flowmo.engine.Live, now: i64) {
+    if l.is_paused() { return }
+    while l.duration() is .Some(d) {
+        let deadline = l.phase_started_ms + d
+        if now < deadline { return }
+        let next: flowmo.engine.Phase = match l.phase {
+            .Prime => .Focus
+            .Break => .Recall
+            _ => .CloseBeat
+        }
+        l.enter(next, deadline)
+    }
+}
+
+pub fn Loop.sync(mut s: flowmo.engine.Loop, now: i64) {
+    let taken = std.mem.replace(mut s.live, .None)
+    if move taken is .Some(l) {
+        l.sync(now)
+        s.live = .Some(move l)
+    }
+}
+
+/// Applies one event at `now`. A refused event changes nothing beyond the catch-up.
+pub fn Loop.apply(mut s: flowmo.engine.Loop, event: flowmo.engine.Event, now: i64) fails { flowmo.engine.Refused } {
+    let before = s.phase()
+    s.sync(now)
+    if s.live is .None {
+        if event is .Start(text) {
+            s.live = .Some(fresh(text, now))
+            return
+        }
+        fail .NothingRunning
+    }
+    if event is .Cancel { s.live = .None; return }
+    if event is .Skip && before == .Some(flowmo.engine.Phase.CloseBeat) { s.finish(now); return }
+    let taken = std.mem.replace(mut s.live, .None)
+    let .Some(l) = move taken else { return }
+    let outcome = try l.step(event, before == .Some(l.phase), now)
+    s.live = .Some(move l)
+    if outcome is .Err(why) { fail why }
+}
+
+priv fn fresh(intention: str, now: i64) -> flowmo.engine.Live {
+    flowmo.engine.Live {
+        intention: std.text.trim(intention), phase: .Prime, started_ms: now, phase_started_ms: now
+    }
+}
+
+/// `seen` is false when this very catch-up entered the phase: a skip is meant for the phase that
+/// was on screen, so it must not also skip the next one.
+priv fn Live.step(mut l: flowmo.engine.Live, event: flowmo.engine.Event, seen: bool, now: i64) fails { flowmo.engine.Refused } {
+    match event {
+        .Restart => {
+            if !l.is_paused() { fail .NotPaused }
+            l = fresh(l.intention, now)
+            return
+        }
+        .Continue => {
+            let .Some(ms) = l.frozen_ms else { fail .NotPaused }
+            l.frozen_ms = .None
+            l.phase_started_ms = now - ms
+            return
+        }
+        .PauseForRecovery => {
+            // The close beat has no clock to protect.
+            if !l.is_paused() && !(l.phase is .CloseBeat) { l.frozen_ms = .Some(l.elapsed(now)) }
+            return
+        }
+        _ => {}
+    }
+    if l.is_paused() { fail .RecoveryPaused }
+    match event {
+        .Start(_) => fail .AlreadyRunning
+        .Skip => if seen {
+            match l.phase {
+                .Prime => l.enter(.Focus, now)
+                .Focus => l.end_focus(now)
+                .Break => l.enter(.Recall, now)
+                .Recall => l.enter(.CloseBeat, now)
+                .CloseBeat => {}
+            }
+        }
+        .StopFocus => {
+            if !(l.phase is .Focus) { fail .NotFocus }
+            l.end_focus(now)
+        }
+        .Capture(text) => {
+            if !(l.phase is .Focus) { fail .CannotCapture }
+            let line = std.text.trim(text)
+            if line.is_empty() { fail .EmptyCapture }
+            l.captures.push(move line)
+        }
+        .SetRecallText(text) => {
+            if !(l.phase is .Recall) { fail .CannotSetRecallText }
+            l.next_step = text.clone()
+        }
+        _ => {}
+    }
+}
+
+pub fn Loop.phase(s: flowmo.engine.Loop) -> Option<flowmo.engine.Phase> {
+    if s.live is .Some(l) { .Some(l.phase) } else { .None }
+}
+
+priv fn Loop.finish(mut s: flowmo.engine.Loop, now: i64) {
+    let taken = std.mem.replace(mut s.live, .None)
+    if move taken is .Some(l) {
+        let step = std.text.trim(l.next_step)
+        s.sessions.push(flowmo.engine.Session {
+            intention: l.intention.clone(), started_ms: l.started_ms, ended_ms: now
+            focus_ms: l.focus_ms, break_ms: l.break_ms, captures: l.captures.clone()
+            next_step: if step.is_empty() { .None } else { .Some(move step) }
+        })
+    }
+}
+
+/// `m:ss`, or `h:mm:ss` from one hour. `up` rounds a countdown up so it ends on 0:00.
+pub fn clock(ms: i64, up: bool = false) -> str {
+    let total = (std.num.max(ms, 0) + (if up { 999 } else { 0 })) / 1000
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
+    if h > 0 { "${h}:${two(m)}:${two(s)}" } else { "${m}:${two(s)}" }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// A plain length: `45s`, `12m`, `1h 05m`.
+pub fn length(ms: i64) -> str {
+    let s = std.num.max(ms, 0) / 1000
+    if s < 60 { return "${s}s" }
+    let m = s / 60
+    if m < 60 { "${m}m" } else { "${m / 60}h ${two(m % 60)}m" }
+}

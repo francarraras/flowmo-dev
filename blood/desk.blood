@@ -1,0 +1,37 @@
+/// Everything Flowmo asks of the Mac around it. The app only ever talks to this service, so tests
+/// and previews can stand in for macOS.
+namespace flowmo.desk
+
+pub service Desk {
+    /// The app in front and every running copy of the chosen apps.
+    fn look(list: Vec<flowmo.guard.Chosen>) -> flowmo.guard.Snapshot
+    fn hide(p: flowmo.guard.Proc)
+    /// Shows an app if it is hidden and puts it in front.
+    fn open(p: flowmo.guard.Proc)
+    /// Puts Flowmo's window in front of whatever is there, on the current Space.
+    fn present()
+    /// Hides Flowmo as Cmd-H does. The Dock icon brings it back.
+    fn tuck_away()
+    /// Fixes the window's shape and keeps it above other windows while `on_top`.
+    fn shape(on_top: bool)
+    /// Asks macOS not to slow Flowmo down while a session runs. Hand the token back to `rest`.
+    fn stay_awake() -> u64
+    fn rest(token: u64)
+    fn chime()
+    /// Apps on this Mac that could be chosen, by name.
+    fn installed() -> Vec<flowmo.guard.Chosen>
+}
+
+/// A Mac where nothing runs, for tests and previews.
+pub layer Desk.Still: flowmo.desk.Desk {
+    fn look(_list: Vec<flowmo.guard.Chosen>) -> flowmo.guard.Snapshot { flowmo.guard.Snapshot { self_front: true } }
+    fn hide(_p: flowmo.guard.Proc) {}
+    fn open(_p: flowmo.guard.Proc) {}
+    fn present() {}
+    fn tuck_away() {}
+    fn shape(_on_top: bool) {}
+    fn stay_awake() -> u64 { 0 }
+    fn rest(_token: u64) {}
+    fn chime() {}
+    fn installed() -> Vec<flowmo.guard.Chosen> { [] }
+}

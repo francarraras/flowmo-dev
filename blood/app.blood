@@ -1,0 +1,266 @@
+/// What Flowmo knows while it runs, and what each click or tick changes.
+namespace flowmo.app
+
+/// A longer silence than this between ticks means the Mac slept, so the clock stops where it was.
+pub const SLEEP_GAP_MS: i64 = 20_000
+/// How often a running session is written down in case Flowmo is ended without warning.
+pub const HEARTBEAT_MS: i64 = 10_000
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Session, Apps, History }
+
+pub enum Msg {
+    Boot
+    Tick
+    Draft(str)
+    Start
+    /// Moves the phase on screen along: Focus now, Reflect, Done.
+    Next
+    EndFocus
+    Park
+    Thought(str)
+    KeepThought
+    DropThought
+    NextStep(str)
+    Continue
+    Restart
+    Cancel
+    Show(flowmo.app.Screen)
+    Choose(u64)
+    Search(str)
+    UseSession(u64)
+    ToggleTop
+    Stay
+    OpenOnce
+    Close
+    Quit
+}
+
+pub struct App {
+    pub world: flowmo.store.World = flowmo.store.World {}
+    pub dir: str = ""
+    pub now: i64 = 0
+    pub zone_s: i64 = 0
+    pub screen: flowmo.app.Screen = .Session
+    pub draft: str = ""
+    /// The thought being typed, while the capture field is open.
+    pub thought: Option<str> = .None
+    pub guard: flowmo.guard.Guard = flowmo.guard.Guard.new()
+    pub apps: Vec<flowmo.guard.Chosen> = []
+    pub search: str = ""
+    pub notice: Option<str> = .None
+    /// The saved file could not be opened safely, so it is never written to.
+    pub read_only: bool = false
+    last_tick: i64 = 0
+    last_save: i64 = 0
+    awake: u64 = 0
+}
+
+pub fn App.phase(s: flowmo.app.App) -> Option<flowmo.engine.Phase> { s.world.loop_state.phase() }
+
+/// A session is on screen and its clock is running.
+pub fn App.running(s: flowmo.app.App) -> bool {
+    if s.world.loop_state.live is .Some(l) { !l.is_paused() && !(l.phase is .CloseBeat) } else { false }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+/// Opens the saved file and freezes whatever was running when Flowmo last stopped.
+pub fn App.open(dir: str) -> flowmo.app.App needs { std.sys.Clock, std.sys.Fs } {
+    let now = now_ms()
+    let s = flowmo.app.App { dir: dir.clone(), now, last_tick: now, last_save: now }
+    s.zone_s = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    match try flowmo.store.open(dir, now) {
+        .Ok(got) => {
+            s.world = got.world.clone()
+            if got.set_aside is .Some(_) { s.notice = .Some("Your saved file was damaged. It was kept, and Flowmo started a new one.") }
+        }
+        .Err(_) => {
+            s.read_only = true
+            s.notice = .Some("Your saved file can't be opened safely, so nothing will be saved.")
+        }
+    }
+    s.world.recover()
+    s.carry_draft()
+    s
+}
+
+/// Puts the last session's next step in the intention field. It never starts by itself.
+priv fn App.carry_draft(mut s: flowmo.app.App) {
+    let n = s.world.loop_state.sessions.len()
+    if n > 0 { s.draft = s.world.loop_state.sessions[n - 1].next_step.clone() ?? "" }
+}
+
+priv fn App.save(mut s: flowmo.app.App) needs { std.sys.Fs } {
+    if s.read_only { return }
+    s.last_save = s.now
+    s.world.seen_ms = s.now
+    match try flowmo.store.save(s.dir, s.world) {
+        .Ok(_) => {}
+        .Err(_) => s.notice = .Some("Flowmo couldn't save just now. It will keep trying.")
+    }
+}
+
+/// Sends an event to the session. A refusal means the button was already out of date, so the
+/// screen simply catches up.
+priv fn App.send(mut s: flowmo.app.App, move event: flowmo.engine.Event) -> bool needs { flowmo.desk.Desk, std.sys.Fs } {
+    let ok = try { s.world.loop_state.apply(event, s.now)?; true } catch { _why => false }
+    s.settle()
+    s.save()
+    ok
+}
+
+/// Keeps macOS awake to Flowmo for exactly as long as a clock is running.
+priv fn App.settle(mut s: flowmo.app.App) needs { flowmo.desk.Desk } {
+    if s.running() && s.awake == 0 { s.awake = flowmo.desk.Desk.stay_awake() }
+    if !s.running() && s.awake != 0 { flowmo.desk.Desk.rest(s.awake); s.awake = 0 }
+    if !(s.phase() == .Some(flowmo.engine.Phase.Focus)) { s.thought = .None }
+}
+
+priv fn obey(mut s: flowmo.app.App, acts: Vec<flowmo.guard.Action>) needs { flowmo.desk.Desk } {
+    for act in acts {
+        match act {
+            .Hide(p) => flowmo.desk.Desk.hide(p)
+            .Open(p) | .Return(p) => flowmo.desk.Desk.open(p)
+            .Ask => { s.screen = .Session; flowmo.desk.Desk.present() }
+        }
+    }
+}
+
+/// Watches the front app while Focus runs, and lets everything go when it ends.
+priv fn App.watch(mut s: flowmo.app.App) needs { flowmo.desk.Desk } {
+    let on = s.world.loop_state.guarding()
+    let asked = s.guard.asking is .Some(_)
+    let snap = if on && !s.world.guarded.is_empty() { flowmo.desk.Desk.look(s.world.guarded) } else { flowmo.guard.Snapshot {} }
+    let acts = s.guard.look(on, s.world.guarded, snap, s.now)
+    obey(mut s, acts)
+    if asked && s.guard.asking is .None { flowmo.desk.Desk.shape(s.world.on_top) }
+}
+
+/// Reads the clock, and first stops the session if the Mac slept since the last look. Every message
+/// passes through here, so a click right after waking can't count the sleep either.
+priv fn App.wake(mut s: flowmo.app.App) needs { flowmo.desk.Desk, std.sys.Clock, std.sys.Fs } {
+    let last = s.last_tick
+    s.now = now_ms()
+    s.last_tick = s.now
+    if s.running() && s.now - last > SLEEP_GAP_MS {
+        let _ = try s.world.loop_state.apply(.PauseForRecovery, last)
+        s.settle()
+        s.save()
+    }
+}
+
+priv fn App.tick(mut s: flowmo.app.App) needs { flowmo.desk.Desk, std.sys.Fs } {
+    let before = s.phase()
+    s.world.loop_state.sync(s.now)
+    if s.phase() != before {
+        // Only a finished break needs a sound; the person may be away from the screen.
+        if before == .Some(flowmo.engine.Phase.Break) { flowmo.desk.Desk.chime() }
+        s.settle()
+        s.save()
+    }
+    s.watch()
+    if s.running() && s.now - s.last_save >= HEARTBEAT_MS { s.save() }
+}
+
+pub fn App.update(mut s: flowmo.app.App, move msg: flowmo.app.Msg, mut cmds: ui.Cmds<flowmo.app.Msg>)
+    needs { flowmo.desk.Desk, std.sys.Clock, std.sys.Fs }
+{
+    s.wake()
+    match move msg {
+        .Tick => s.tick()
+        .Boot => {
+            flowmo.desk.Desk.shape(s.world.on_top)
+            s.settle()
+            if s.phase() is .None { cmds.focus(flowmo.views.intention_id()) }
+        }
+        .Draft(t) => s.draft = move t
+        .Start => if !std.text.trim_view(s.draft).is_empty() {
+            let text = s.draft.clone()
+            if s.send(.Start(move text)) { s.draft = ""; s.notice = .None }
+        }
+        .Next => {
+            let closing = s.phase() == .Some(flowmo.engine.Phase.CloseBeat)
+            if s.send(.Skip) {
+                if closing { s.carry_draft(); cmds.focus(flowmo.views.intention_id()) }
+                if s.phase() == .Some(flowmo.engine.Phase.Recall) { cmds.focus(flowmo.views.step_id()) }
+            }
+            s.watch()
+        }
+        .EndFocus => { let _ = s.send(.StopFocus); s.watch() }
+        .Park => { s.thought = .Some(""); cmds.focus(flowmo.views.thought_id()) }
+        .Thought(t) => if s.thought is .Some(_) { s.thought = .Some(move t) }
+        .KeepThought => {
+            let text = s.thought.clone() ?? ""
+            if std.text.trim_view(text).is_empty() || s.send(.Capture(move text)) { s.thought = .None }
+        }
+        .DropThought => s.thought = .None
+        .NextStep(t) => { let _ = try s.world.loop_state.apply(.SetRecallText(move t), s.now) }
+        .Continue => { let _ = s.send(.Continue); s.watch() }
+        .Restart => { let _ = s.send(.Restart) }
+        .Cancel => {
+            let text = if s.world.loop_state.live is .Some(l) { l.intention.clone() } else { "" }
+            if s.send(.Cancel) { s.draft = move text; cmds.focus(flowmo.views.intention_id()) }
+        }
+        .Show(to) => {
+            s.screen = to
+            s.search = ""
+            if to is .Apps { s.apps = flowmo.desk.Desk.installed(); s.keep_chosen_listed() }
+        }
+        .Search(t) => s.search = move t
+        .Choose(i) => if i < s.apps.len() {
+            let app = s.apps[i].clone()
+            if flowmo.guard.is_chosen(s.world.guarded, app.bundle) {
+                s.world.guarded.retain { c => c.bundle != app.bundle }
+            } else {
+                s.world.guarded.push(move app)
+            }
+            s.save()
+        }
+        .UseSession(i) => if s.phase() is .None && i < s.world.loop_state.sessions.len() {
+            let past = s.world.loop_state.sessions[i].clone()
+            s.draft = past.next_step.clone() ?? past.intention.clone()
+            s.screen = .Session
+            cmds.focus(flowmo.views.intention_id())
+        }
+        .ToggleTop => {
+            s.world.on_top = !s.world.on_top
+            flowmo.desk.Desk.shape(s.world.on_top)
+            s.save()
+        }
+        .Stay => {
+            let acts = s.guard.stay()
+            flowmo.desk.Desk.shape(s.world.on_top)
+            obey(mut s, acts)
+        }
+        .OpenOnce => {
+            let acts = s.guard.open_once(s.now)
+            flowmo.desk.Desk.shape(s.world.on_top)
+            obey(mut s, acts)
+        }
+        // Closing the window mid-session keeps the session and the blocking going.
+        .Close => if s.phase() is .Some(_) { flowmo.desk.Desk.tuck_away() } else { s.leave(mut cmds) }
+        .Quit => s.leave(mut cmds)
+    }
+}
+
+/// A chosen app that is no longer installed still needs a row, or it could never be unchosen.
+priv fn App.keep_chosen_listed(mut s: flowmo.app.App) {
+    for c in s.world.guarded { if !flowmo.guard.is_chosen(s.apps, c.bundle) { s.apps.push(c.clone()) } }
+}
+
+/// Quitting freezes the session, so time away never counts.
+priv fn App.leave(mut s: flowmo.app.App, mut cmds: ui.Cmds<flowmo.app.Msg>) needs { flowmo.desk.Desk, std.sys.Fs } {
+    let _ = s.send(.PauseForRecovery)
+    cmds.quit()
+}
+
+/// Focus finished today, in the person's own time zone.
+pub fn App.today_ms(s: flowmo.app.App) -> i64 {
+    let day = day_of(s.now, s.zone_s)
+    let sum: i64 = 0
+    for x in s.world.loop_state.sessions { if day_of(x.started_ms, s.zone_s) == day { sum += x.focus_ms } }
+    sum
+}
+
+priv fn day_of(ms: i64, zone_s: i64) -> i64 { (ms / 1000 + zone_s) / 86_400 }

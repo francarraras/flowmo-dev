@@ -32,8 +32,19 @@ captures include Apple's Simulator frame. They are documentation only and are
 not bundled in the application. Their origins and byte-identical hashes are
 recorded under [documentation screenshots](PROVENANCE.md#documentation-screenshots).
 
-The pinned `actions/checkout` GitHub Action is build infrastructure and is not
-distributed in the app binary.
+The pinned `actions/checkout` and `actions/upload-artifact` GitHub Actions are
+build infrastructure and are not distributed in the app binary.
+
+## Flowmo 2.0 (`blood/`)
+
+The findings above cover the Swift apps. Flowmo 2.0 is built with Blood 0.0.26
+and its first-party packages (`ui`, `ui.app` and what they need, all listed in
+[`blood/package.lock`](blood/package.lock)). They are compiled into the app and
+are under the MIT license, Copyright (c) 2026 Anomaly. The app bundle carries
+that text from [`blood/BLOOD-LICENSE.txt`](blood/BLOOD-LICENSE.txt). Blood's own
+[third-party notices](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/THIRD-PARTY-NOTICES.md)
+describe material inside its toolchain and packages. They must be reviewed
+against the built binary before Flowmo 2.0 is given to anyone else.
 
 This is a release inventory, not a promise about future revisions. Re-run the
 dependency, asset, and attribution review whenever a package, SDK, font, image,

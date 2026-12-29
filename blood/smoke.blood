@@ -1,0 +1,106 @@
+/// Runs the real app against the real Mac and presses its buttons: `./smoke` opens Calculator and
+/// TextEdit, blocks Calculator, and checks what macOS did. It uses a throwaway folder, and exits 1
+/// if blocking didn't behave.
+namespace flowmo.smoke
+
+const BLOCKED: str = "com.apple.calculator"
+const WORK: str = "com.apple.TextEdit"
+
+priv fn launch(bundle: str) needs { std.sys.Process } {
+    let _ = try { std.sys.Process.run(std.sys.argv_command(["/usr/bin/open", "-b", bundle.clone()]))? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
+}
+
+priv fn shot(dir: str, name: str) needs { std.sys.Process } {
+    let _ = try { std.sys.Process.run(std.sys.argv_command(["/usr/sbin/screencapture", "-x", "${dir}/${name}.png"]))? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
+}
+
+/// What macOS says now: the front app (`flowmo` for this one) and whether every copy of the
+/// blocked app is hidden.
+priv fn seen(list: Vec<flowmo.guard.Chosen>) -> (str, bool) needs { flowmo.desk.Desk } {
+    let snap = flowmo.desk.Desk.look(list)
+    let hidden = !snap.chosen.is_empty()
+    for r in snap.chosen { if !r.hidden { hidden = false } }
+    let front = if snap.self_front { "flowmo" } else if snap.front is .Some(f) { f.proc.bundle.clone() } else { "none" }
+    (front, hidden)
+}
+
+struct Tally { failed: u64 = 0 }
+
+priv fn Tally.check(mut t: Tally, what: str, ok: bool, state: (str, bool)) needs { std.sys.Stdio } {
+    if !ok { t.failed += 1 }
+    std.sys.Stdio.eprintln("${if ok { "PASS" } else { "FAIL" }} ${what} (front: ${state.0}, blocked app hidden: ${state.1})")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, flowmo.mac.Cocoa, flowmo.mac.MacDesk } {
+        let dir = std.sys.Env.var("FLOWMO2_HOME") ?? ""
+        if dir.is_empty() { std.sys.Stdio.eprintln("set FLOWMO2_HOME to a throwaway folder"); return 2 }
+        let r = ui.app.Runner.open<ui.app.Main, flowmo.app.Msg>()
+        defer r.close()
+        let s = flowmo.app.App.open(dir)
+        s.world.guarded = [flowmo.guard.Chosen { bundle: BLOCKED, name: "Calculator" }]
+        let t = Tally {}
+        let went = flowmo.window.turn(mut r, mut s)
+        if !went || !r.is_open(ui.app.MAIN) { std.sys.Stdio.eprintln("FAIL no window"); return 1 }
+        flowmo.window.send(mut r, mut s, .Boot)
+
+        let step: u64 = 0
+        let next = std.sys.Clock.now() + 3_000_000_000
+        launch(BLOCKED)
+        launch(WORK)
+        while flowmo.window.turn(mut r, mut s) {
+            if std.sys.Clock.now() < next { continue }
+            let state = seen(s.world.guarded)
+            let asking = s.guard.asking is .Some(_)
+            match step {
+                0 => {
+                    shot(dir, "0-before")
+                    t.check("the blocked app starts out visible", !state.1, state)
+                    flowmo.window.send(mut r, mut s, .Show(.Apps))
+                    t.check("the app list finds Calculator", flowmo.guard.is_chosen(s.apps, BLOCKED) && s.apps.len() > 5, state)
+                    flowmo.window.send(mut r, mut s, .Show(.Session))
+                    flowmo.window.send(mut r, mut s, .Draft("Test the guard"))
+                    flowmo.window.send(mut r, mut s, .Start)
+                    flowmo.window.send(mut r, mut s, .Next)
+                }
+                1 => {
+                    t.check("starting Focus hides it without asking", state.1 && !asking, state)
+                    launch(WORK)
+                }
+                2 => { t.check("other apps stay usable", state.0 == WORK && state.1, state); launch(BLOCKED) }
+                3 => {
+                    shot(dir, "1-asking")
+                    t.check("opening it hides it and asks", state.1 && asking, state)
+                    t.check("Flowmo comes to the front to ask", state.0 == "flowmo", state)
+                    flowmo.window.send(mut r, mut s, .OpenOnce)
+                }
+                4 => { t.check("Open once lets it through", state.0 == BLOCKED && !state.1, state); launch(WORK) }
+                5 => { t.check("leaving it hides it again", state.0 == WORK && state.1, state); launch(BLOCKED) }
+                6 => {
+                    t.check("it asks again the next time", state.1 && asking, state)
+                    flowmo.window.send(mut r, mut s, .Stay)
+                }
+                7 => {
+                    t.check("Stay focused goes back to work", state.0 == WORK && state.1 && !asking, state)
+                    flowmo.window.send(mut r, mut s, .Close)
+                    launch(BLOCKED)
+                }
+                8 => {
+                    shot(dir, "2-asking-after-close")
+                    t.check("blocking goes on with the window closed", state.1 && asking && state.0 == "flowmo", state)
+                    flowmo.window.send(mut r, mut s, .EndFocus)
+                    launch(BLOCKED)
+                }
+                9 => {
+                    t.check("ending Focus lets it open", state.0 == BLOCKED && !state.1 && !asking, state)
+                    flowmo.window.send(mut r, mut s, .Quit)
+                }
+                _ => {}
+            }
+            step += 1
+            next = std.sys.Clock.now() + 3_000_000_000
+        }
+        t.check("every step ran and it quit when asked", step == 10, ("-", true))
+        if t.failed == 0 { 0 } else { 1 }
+    }
+}

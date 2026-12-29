@@ -1,0 +1,215 @@
+/// Decides which apps to hide during Focus and when to ask about one. Pure: it reads a snapshot of
+/// the Mac and answers with actions, so every awkward case can be replayed in a test.
+///
+/// It fails open. An app that cannot be hidden is let through rather than fought forever.
+namespace flowmo.guard
+
+/// How long a chosen app may resist before it is let through. Slow launches ignore hide requests
+/// until they finish, so this is generous.
+pub const GIVE_UP_MS: i64 = 12_000
+/// How long after Focus starts the first sweep keeps hiding apps that are already open.
+pub const SWEEP_MS: i64 = 3_000
+/// How long an app let through once has to reach the front.
+pub const ARRIVE_MS: i64 = 5_000
+
+/// An app the person chose to keep away during Focus.
+@derive(Eq, std.Json)
+pub struct Chosen {
+    pub bundle: str
+    pub name: str
+}
+
+/// One running copy of an app. `launched` tells it from a later process that reuses the pid.
+@derive(Eq)
+pub struct Proc {
+    pub pid: i32
+    pub bundle: str
+    pub launched: i64 = 0
+}
+
+@derive(Eq)
+pub struct Running {
+    pub proc: flowmo.guard.Proc
+    pub name: str
+    pub hidden: bool = false
+}
+
+/// What the Mac looks like right now.
+pub struct Snapshot {
+    /// The app in front, or `.None` when nothing is.
+    pub front: Option<flowmo.guard.Running> = .None
+    /// Flowmo itself is in front.
+    pub self_front: bool = false
+    /// Every running copy of a chosen app.
+    pub chosen: Vec<flowmo.guard.Running> = []
+}
+
+@derive(Eq)
+pub enum Action {
+    Hide(flowmo.guard.Proc)
+    /// Bring Flowmo forward to ask about the app just hidden.
+    Ask
+    /// Show an app again and put it in front.
+    Open(flowmo.guard.Proc)
+    /// Go back to the app the person was working in.
+    Return(flowmo.guard.Proc)
+}
+
+@derive(Eq)
+pub struct Asking {
+    pub app: flowmo.guard.Running
+    since: i64
+    asked: bool = false
+}
+
+@derive(Eq)
+priv struct Allowed {
+    proc: flowmo.guard.Proc
+    since: i64
+    arrived: bool = false
+}
+
+pub struct Guard {
+    active: bool = false
+    began: i64 = 0
+    pub asking: Option<flowmo.guard.Asking> = .None
+    priv allowed: Option<Allowed> = .None
+    priv work: Option<flowmo.guard.Proc> = .None
+    /// Copies that would not hide; left alone until Focus ends.
+    priv gave_up: Vec<flowmo.guard.Proc> = []
+}
+
+pub fn Guard.new() -> flowmo.guard.Guard { flowmo.guard.Guard {} }
+
+/// Apps that must never be hidden: Flowmo and the parts of macOS a person needs to get around.
+const NEVER: [str; 10] = [
+    "app.flowmo.two", "app.flowmo.mac", "com.apple.finder", "com.apple.dock", "com.apple.loginwindow"
+    "com.apple.WindowManager", "com.apple.systemuiserver", "com.apple.controlcenter"
+    "com.apple.notificationcenterui", "com.apple.systempreferences"
+]
+
+pub fn can_choose(bundle: str) -> bool {
+    if bundle.is_empty() { return false }
+    for id in NEVER { if id == bundle { return false } }
+    true
+}
+
+pub fn is_chosen(list: Vec<flowmo.guard.Chosen>, bundle: str) -> bool {
+    for c in list { if c.bundle == bundle { return true } }
+    false
+}
+
+priv fn Guard.is_allowed(g: flowmo.guard.Guard, p: flowmo.guard.Proc) -> bool {
+    for x in g.gave_up { if x == p { return true } }
+    if g.allowed is .Some(a) { a.proc == p } else { false }
+}
+
+/// Forgets everything once Focus ends, so nothing stays blocked or allowed by accident.
+priv fn Guard.stop(mut g: flowmo.guard.Guard) {
+    g.active = false
+    g.asking = .None
+    g.allowed = .None
+    g.work = .None
+    g.gave_up.clear()
+}
+
+/// Looks at the Mac once and says what to do. Called several times a second during Focus, which is
+/// also how a hide that did not stick is noticed and repeated.
+pub fn Guard.look(
+    mut g: flowmo.guard.Guard, on: bool, list: Vec<flowmo.guard.Chosen>, snap: flowmo.guard.Snapshot, now: i64,
+) -> Vec<flowmo.guard.Action> {
+    let out: Vec<flowmo.guard.Action> = []
+    if !on || list.is_empty() {
+        if g.active { g.stop() }
+        return out
+    }
+    if !g.active {
+        g.active = true
+        g.began = now
+    }
+
+    // An app opened once stays allowed until something else comes forward.
+    let ended: Option<flowmo.guard.Proc> = .None
+    if g.allowed is .Some(a) {
+        let there = if snap.front is .Some(f) { f.proc == a.proc } else { false }
+        let away = snap.self_front || snap.front is .Some(_)
+        let arrived = a.arrived || there
+        if (arrived && !there && away) || (!arrived && now - a.since > ARRIVE_MS) {
+            ended = .Some(a.proc.clone())
+        } else if arrived != a.arrived {
+            g.allowed = .Some(Allowed { proc: a.proc.clone(), since: a.since, arrived })
+        }
+    }
+    if ended is .Some(p) {
+        g.allowed = .None
+        out.push(.Hide(p.clone()))
+    }
+
+    let blocked: Option<flowmo.guard.Running> = .None
+    if snap.front is .Some(f) {
+        if !is_chosen(list, f.proc.bundle) {
+            g.work = .Some(f.proc.clone())
+        } else if !g.is_allowed(f.proc) {
+            blocked = .Some(f.clone())
+        }
+    }
+
+    if blocked is .Some(f) {
+        let same = if g.asking is .Some(q) { q.app.proc == f.proc } else { false }
+        if !same { g.asking = .Some(flowmo.guard.Asking { app: f.clone(), since: now }) }
+        out.push(.Hide(f.proc.clone()))
+    }
+
+    if g.asking is .Some(q) {
+        let running: Option<bool> = .None
+        for r in snap.chosen { if r.proc == q.app.proc { running = .Some(r.hidden) } }
+        let front = if blocked is .Some(f) { f.proc == q.app.proc } else { false }
+        if front {
+            if now - q.since > GIVE_UP_MS {
+                g.gave_up.push(q.app.proc.clone())
+                g.asking = .None
+                out.clear()
+            }
+        } else if running is .None {
+            // It quit, so there is nothing left to ask about.
+            g.asking = .None
+        } else {
+            if running == .Some(false) { out.push(.Hide(q.app.proc.clone())) }
+            if !q.asked {
+                g.asking = .Some(flowmo.guard.Asking { app: q.app.clone(), since: q.since, asked: true })
+                out.push(.Ask)
+            }
+        }
+    }
+
+    // Chosen apps that were already open when Focus began.
+    if now - g.began <= SWEEP_MS {
+        for r in snap.chosen {
+            if r.hidden || g.is_allowed(r.proc) { continue }
+            let dup = false
+            for a in out { if a is .Hide(p) && p == r.proc { dup = true } }
+            if !dup { out.push(.Hide(r.proc.clone())) }
+        }
+    }
+    out
+}
+
+/// "Stay focused": drop the question and go back to work.
+pub fn Guard.stay(mut g: flowmo.guard.Guard) -> Vec<flowmo.guard.Action> {
+    let out: Vec<flowmo.guard.Action> = []
+    if g.asking is .None { return out }
+    g.asking = .None
+    if g.work is .Some(p) { out.push(.Return(p.clone())) }
+    out
+}
+
+/// "Open once": let this running copy through until the person leaves it.
+pub fn Guard.open_once(mut g: flowmo.guard.Guard, now: i64) -> Vec<flowmo.guard.Action> {
+    let out: Vec<flowmo.guard.Action> = []
+    let taken = std.mem.replace(mut g.asking, .None)
+    if move taken is .Some(q) {
+        g.allowed = .Some(Allowed { proc: q.app.proc.clone(), since: now })
+        out.push(.Open(q.app.proc.clone()))
+    }
+    out
+}

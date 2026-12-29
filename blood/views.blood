@@ -1,0 +1,359 @@
+/// The window. One charcoal field and one circle that never moves; the phase is what the circle holds.
+namespace flowmo.views
+
+pub const W: f32 = 320.0
+pub const H: f32 = 460.0
+const HOLE: f32 = 208.0
+const TURN: f32 = 6.2831853
+
+pub fn intention_id() -> ui.Id { ui.key("root").child("top").child("intention") }
+pub fn step_id() -> ui.Id { ui.key("root").child("top").child("step") }
+pub fn thought_id() -> ui.Id { ui.key("root").child("top").child("thought") }
+
+fn field_c() -> ui.Color { ui.Color.from_rgb(0x090A0C, 1.0) }
+fn ink() -> ui.Color { ui.Color.from_rgb(0xF3F1EA, 1.0) }
+fn mute() -> ui.Color { ui.Color.from_rgb(0xAAA9A4, 1.0) }
+fn line() -> ui.Color { ui.Color.from_rgb(0x1C1E21, 1.0) }
+fn track() -> ui.Color { ui.Color.from_rgb(0x34373A, 1.0) }
+fn well() -> ui.Color { ui.Color.from_rgb(0x111316, 1.0) }
+fn champagne() -> ui.Color { ui.Color.from_rgb(0xD6B889, 1.0) }
+
+priv fn words(mut v: ui.View<flowmo.app.Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(pt, face, .Center), color: .Some(color) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// Centered text over at most `most` lines, ending in an ellipsis when it still doesn't fit. The
+/// toolkit centers one line only, so each line is its own piece of text.
+priv fn block(mut v: ui.View<flowmo.app.Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color, width: f32, most: u64) {
+    let font = ui.Font.aligned(pt, face, .Center)
+    let lines: Vec<str> = [""]
+    for word in text.split(" ") {
+        let last = lines.len() - 1
+        let longer = if lines[last].is_empty() { word.clone() } else { "${lines[last]} ${word}" }
+        if v.measure_text(longer, font) <= width || lines[last].is_empty() { lines[last] = move longer } else { lines.push(word.clone()) }
+    }
+    let cut = lines.len() > most
+    lines.truncate(std.num.min(lines.len(), most))
+    v.col(key, ui.Box {}) { mut v =>
+        for i in 0..lines.len() {
+            let shown = lines[i].clone()
+            let dots = cut && i + 1 == lines.len()
+            if v.measure_text(shown, font) > width || dots {
+                let chars = [c for c in shown.chars()]
+                let n = chars.len()
+                loop {
+                    shown = ""
+                    for c in 0..n { shown.push_char(chars[c]) }
+                    shown.push("…")
+                    if n == 0 || v.measure_text(shown, font) <= width { break }
+                    n -= 1
+                }
+            }
+            v.row_ix(i, ui.Box {}) { mut v => words(mut v, "l", shown, pt, face, color) }
+        }
+    }
+}
+
+priv fn primary(mut v: ui.View<flowmo.app.Msg>, key: str, label: str, move msg: flowmo.app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ink()), hover_bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0xD9D7D0, 1.0))
+        color: .Some(field_c()), radius: 12.0, font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 38.0 }, st, move msg)
+}
+
+priv fn quiet(mut v: ui.View<flowmo.app.Msg>, key: str, label: str, color: ui.Color, move msg: flowmo.app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(well()), hover_bg: .Some(line()), pressed_bg: .Some(track())
+        border_w: 1.0, border: .Some(line())
+        color: .Some(color), radius: 12.0, font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 38.0 }, st, move msg)
+}
+
+priv fn link(mut v: ui.View<flowmo.app.Msg>, key: str, label: str, move msg: flowmo.app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(line()), pressed_bg: .Some(track())
+        color: .Some(mute()), hover_color: .Some(ink()), radius: 8.0
+        pad: ui.Insets.xy(8.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+priv fn entry(mut v: ui.View<flowmo.app.Msg>, key: str, label: str, value: str, send: |move str| -> flowmo.app.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(well()), border_w: 1.0, border: .Some(track()), radius: 10.0
+        color: .Some(if value.is_empty() { mute() } else { ink() }), caret_ink: .Some(champagne())
+        pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+    })
+    v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st }, send)
+}
+
+/// The fixed circle. `part` draws a ring; Focus passes `.None` because it has no finish line.
+priv fn aperture(mut v: ui.View<flowmo.app.Msg>, part: Option<f32>, tint: ui.Color, body: |mut ui.View<flowmo.app.Msg>| -> ()) {
+    v.row("hole", ui.Box { justify: .Center }) { mut v =>
+        let disc = v.style(ui.Style { bg: .Some(well()), radius: HOLE / 2.0 })
+        v.stack("disc", ui.Box { w: .Fixed { pt: HOLE }, h: .Fixed { pt: HOLE }, style: disc }) { mut v =>
+            v.canvas_static("ring", ui.Size { w: HOLE, h: HOLE }) { mut c =>
+                let mid = ui.canvas.Pt.new(HOLE / 2.0, HOLE / 2.0)
+                let r = HOLE / 2.0 - 2.0
+                let edge = if part is .Some(_) { track() } else { line() }
+                c.arc(mid, r, 0.0, TURN, ui.canvas.StrokeStyle { width: 2.0, ink: edge })
+                if part is .Some(p) {
+                    if p > 0.001 {
+                        let top = 0.0 - TURN / 4.0
+                        c.arc(mid, r, top, top + TURN * std.f32.min(p, 1.0), ui.canvas.StrokeStyle { width: 2.0, ink: tint })
+                    }
+                }
+            }
+            v.col("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 20.0) }) { mut v => body(mut v) }
+        }
+    }
+}
+
+priv fn digits(mut v: ui.View<flowmo.app.Msg>, text: str, big: bool) {
+    let long = text.len() > 5
+    let pt: f32 = if big { if long { 42.0 } else { 54.0 } } else { 38.0 }
+    words(mut v, "clock", text, pt, ui.FACE_TABULAR_MONO, ink())
+}
+
+pub fn draw(s: flowmo.app.App, mut v: ui.View<flowmo.app.Msg>) {
+    let root = v.style(ui.Style { bg: .Some(field_c()) })
+    v.col("root", ui.Box { h: .Fill, style: root, pad: ui.Insets { left: 20.0, top: 40.0, right: 20.0, bottom: 14.0 } }) { mut v =>
+        match s.screen {
+            .Session => session(s, mut v)
+            .Apps => apps(s, mut v)
+            .History => history(s, mut v)
+        }
+    }
+}
+
+priv fn session(s: flowmo.app.App, mut v: ui.View<flowmo.app.Msg>) {
+    if s.world.loop_state.live is .Some(l) { live(s, l, mut v) } else { idle(s, mut v) }
+}
+
+const TOP: ui.Box = ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, gap: 3.0 }
+const ACTS: ui.Box = ui.Box { gap: 8.0, h: .Fixed { pt: 38.0 } }
+
+priv fn idle(s: flowmo.app.App, mut v: ui.View<flowmo.app.Msg>) {
+    v.col("top", TOP) { mut v => entry(mut v, "intention", "Intention", s.draft, { move t => .Draft(move t) }) }
+    v.spacer("a", .Fill, .Fixed { pt: 14.0 })
+    aperture(mut v, .None, ink()) { mut v =>
+        if s.notice is .Some(n) {
+            block(mut v, "notice", n, 13.0, ui.FACE_REGULAR, champagne(), 165.0, 5)
+        } else if s.world.loop_state.sessions.is_empty() {
+            words(mut v, "g1", "Focus counts up.", 14.0, ui.FACE_REGULAR, ink())
+            words(mut v, "g2", "Stop when you're ready.", 14.0, ui.FACE_REGULAR, ink())
+            words(mut v, "g3", "Breaks grow with focus.", 14.0, ui.FACE_REGULAR, champagne())
+        } else {
+            words(mut v, "t1", "Today", 13.0, ui.FACE_REGULAR, mute())
+            words(mut v, "t2", flowmo.engine.length(s.today_ms()), 30.0, ui.FACE_TABULAR_MONO, ink())
+        }
+    }
+    v.spacer("b", .Fill, .Fixed { pt: 16.0 })
+    let ready = !std.text.trim_view(s.draft).is_empty()
+    v.row("acts", ACTS) { mut v =>
+        if ready { primary(mut v, "start", "Start", .Start) } else { quiet(mut v, "start", "Start", mute(), .Start) }
+    }
+    v.key(.Enter, ui.Mods {}, .Start)
+    v.space()
+    v.row("foot", ui.Box { align: .Center }) { mut v =>
+        let n = s.world.guarded.len()
+        link(mut v, "apps", if n == 0 { "Block apps" } else if n == 1 { "Blocking 1 app" } else { "Blocking ${n} apps" }, .Show(.Apps))
+        v.space()
+        link(mut v, "pin", if s.world.on_top { "On top ✓" } else { "On top" }, .ToggleTop)
+        link(mut v, "history", "History", .Show(.History))
+    }
+}
+
+priv fn live(s: flowmo.app.App, l: flowmo.engine.Live, mut v: ui.View<flowmo.app.Msg>) {
+    let asking = if s.guard.asking is .Some(q) { Option.Some(q.app.name.clone()) } else { Option<str>.None }
+    let left = l.remaining(s.now)
+    let whole = l.duration() ?? 0
+    let part: Option<f32> = if l.duration() is .None { .None } else if whole == 0 { .Some(1.0) } else {
+        .Some(l.elapsed(s.now).to_f32() / whole.to_f32())
+    }
+    let earned = flowmo.engine.length(flowmo.engine.earned_break(l.focus(s.now)))
+
+    v.col("top", TOP) { mut v =>
+        if l.is_paused() || asking is .Some(_) {
+            block(mut v, "what", l.intention, 15.0, ui.FACE_MEDIUM, ink(), 270.0, 2)
+        } else if l.phase is .Recall {
+            entry(mut v, "step", "Where will you pick up next?", l.next_step, { move t => .NextStep(move t) })
+        } else if s.thought is .Some(t) {
+            entry(mut v, "thought", "Park a thought", t, { move x => .Thought(move x) })
+        } else {
+            block(mut v, "what", l.intention, 15.0, ui.FACE_MEDIUM, ink(), 270.0, 2)
+            let cue = match l.phase {
+                .Prime => "Prepare"
+                .Break => "Take what you need"
+                _ => ""
+            }
+            if cue != "" { words(mut v, "cue", cue, 12.0, ui.FACE_REGULAR, mute()) }
+        }
+    }
+    v.spacer("a", .Fill, .Fixed { pt: 14.0 })
+
+    aperture(mut v, part, if l.phase is .Break { champagne() } else { ink() }) { mut v =>
+        if asking is .Some(name) {
+            block(mut v, "q1", name, 20.0, ui.FACE_SEMIBOLD, ink(), 170.0, 2)
+            words(mut v, "q2", "is set aside while you focus.", 13.0, ui.FACE_REGULAR, mute())
+        } else {
+            match l.phase {
+                .Focus => {
+                    words(mut v, "name", "Focus", 12.0, ui.FACE_REGULAR, mute())
+                    digits(mut v, flowmo.engine.clock(l.elapsed(s.now)), true)
+                    words(mut v, "earned", "${earned} earned", 13.0, ui.FACE_REGULAR, champagne())
+                }
+                .CloseBeat => {
+                    words(mut v, "c1", "Focused ${flowmo.engine.length(l.focus_ms)}", 18.0, ui.FACE_MEDIUM, ink())
+                    words(mut v, "c2", "${earned} break earned", 13.0, ui.FACE_REGULAR, champagne())
+                    if !l.captures.is_empty() { words(mut v, "c3", "${l.captures.len()} parked", 12.0, ui.FACE_REGULAR, mute()) }
+                    if !std.text.trim_view(l.next_step).is_empty() { block(mut v, "c4", "Next: ${l.next_step}", 12.0, ui.FACE_REGULAR, mute(), 160.0, 2) }
+                }
+                .Prime | .Break | .Recall => {
+                    digits(mut v, flowmo.engine.clock(left, true), false)
+                    if l.phase is .Break { words(mut v, "src", "from ${flowmo.engine.length(l.focus_ms)} focus", 12.0, ui.FACE_REGULAR, champagne()) }
+                }
+            }
+        }
+    }
+    v.spacer("b", .Fill, .Fixed { pt: 16.0 })
+
+    v.row("acts", ACTS) { mut v =>
+        if l.is_paused() {
+            quiet(mut v, "restart", "Restart", ink(), .Restart)
+            primary(mut v, "continue", "Continue", .Continue)
+        } else if asking is .Some(_) {
+            quiet(mut v, "once", "Open once", ink(), .OpenOnce)
+            primary(mut v, "stay", "Stay focused", .Stay)
+        } else {
+            match l.phase {
+                .Prime => primary(mut v, "now", "Focus now", .Next)
+                .Focus => if s.thought is .Some(_) {
+                    quiet(mut v, "drop", "Discard", ink(), .DropThought)
+                    primary(mut v, "keep", "Park", .KeepThought)
+                } else {
+                    let n = l.captures.len()
+                    quiet(mut v, "park", if n == 0 { "Park thought" } else { "Park thought · ${n}" }, ink(), .Park)
+                    quiet(mut v, "end", "End focus", champagne(), .EndFocus)
+                }
+                .Break => quiet(mut v, "reflect", "Reflect", ink(), .Next)
+                .Recall => if std.text.trim_view(l.next_step).is_empty() {
+                    quiet(mut v, "done", "Skip", ink(), .Next)
+                } else { primary(mut v, "done", "Done", .Next) }
+                .CloseBeat => primary(mut v, "done", "Done", .Next)
+            }
+        }
+    }
+    keys(s, l, asking is .Some(_), mut v)
+    v.space()
+    v.row("foot", ui.Box { align: .Center, justify: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
+        if l.is_paused() {
+            words(mut v, "why", "Paused while Flowmo was away", 12.0, ui.FACE_REGULAR, mute())
+        } else if s.notice is .Some(n) {
+            block(mut v, "note", n, 11.0, ui.FACE_REGULAR, champagne(), 276.0, 2)
+        } else if l.phase is .Prime {
+            link(mut v, "cancel", "Cancel", .Cancel)
+        } else if l.phase is .Focus && !s.world.guarded.is_empty() {
+            let n = s.world.guarded.len()
+            words(mut v, "guard", if n == 1 { "1 app set aside" } else { "${n} apps set aside" }, 12.0, ui.FACE_REGULAR, mute())
+        }
+    }
+}
+
+/// Return does the safe, obvious thing on each screen. It never ends Focus or opens a blocked app.
+priv fn keys(s: flowmo.app.App, l: flowmo.engine.Live, asking: bool, mut v: ui.View<flowmo.app.Msg>) {
+    if l.is_paused() { v.key(.Enter, ui.Mods {}, .Continue); return }
+    if asking { v.key(.Enter, ui.Mods {}, .Stay); return }
+    if l.phase is .Focus {
+        if s.thought is .Some(_) {
+            v.key(.Enter, ui.Mods {}, .KeepThought)
+            v.key(.Escape, ui.Mods {}, .DropThought)
+        }
+        return
+    }
+    v.key(.Enter, ui.Mods {}, .Next)
+}
+
+priv fn heading(mut v: ui.View<flowmo.app.Msg>, title: str) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ink()) })
+        v.text("title", title, st)
+        v.space()
+        link(mut v, "back", "Done", .Show(.Session))
+    }
+    v.key(.Escape, ui.Mods {}, .Show(.Session))
+}
+
+priv fn note(mut v: ui.View<flowmo.app.Msg>, key: str, text: str, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(color) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+priv fn apps(s: flowmo.app.App, mut v: ui.View<flowmo.app.Msg>) {
+    heading(mut v, "Block during Focus")
+    v.spacer("a", .Fill, .Fixed { pt: 6.0 })
+    note(mut v, "how", "Flowmo hides these while you focus. Their notifications still arrive.", mute())
+    v.spacer("b", .Fill, .Fixed { pt: 10.0 })
+    v.col("find", ui.Box {}) { mut v => entry(mut v, "search", "Search apps", s.search, { move t => .Search(move t) }) }
+    v.spacer("c", .Fill, .Fixed { pt: 8.0 })
+    let want = std.text.ascii_lower_str(std.text.trim(s.search))
+    let shown: u64 = 0
+    v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..s.apps.len() {
+            if !want.is_empty() && !std.text.ascii_lower_str(s.apps[i].name).contains(want) { continue }
+            shown += 1
+            let on = flowmo.guard.is_chosen(s.world.guarded, s.apps[i].bundle)
+            let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(well()), pressed_bg: .Some(line()), bg: .Some(ui.Color.clear()) })
+            v.row_ix(i, ui.Box { style: row, align: .Center, pad: ui.Insets.xy(10.0, 7.0), gap: 8.0 }) { mut v =>
+                v.on_click(.Choose(i))
+                v.describe_switch(on)
+                v.describe_label(s.apps[i].name)
+                let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(if on { ink() } else { mute() }) })
+                v.text("name", s.apps[i].name, st)
+                v.space()
+                let dot = v.style(ui.Style {
+                    radius: 8.0, border_w: 1.5, border: .Some(if on { champagne() } else { track() })
+                    bg: .Some(if on { champagne() } else { ui.Color.clear() })
+                })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot })
+            }
+        }
+        if shown == 0 { note(mut v, "none", if want.is_empty() { "No apps found." } else { "No app matches." }, mute()) }
+    }
+}
+
+priv fn when(ms: i64, zone_s: i64) -> str {
+    let t = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, zone_s)
+    let day: u8 = t.date.day
+    let hour: u8 = t.time.hour
+    let minute: u8 = t.time.minute
+    "${std.time.month_short(t.date.month)} ${day}, ${hour}:${if minute < 10 { "0" } else { "" }}${minute}"
+}
+
+priv fn history(s: flowmo.app.App, mut v: ui.View<flowmo.app.Msg>) {
+    heading(mut v, "History")
+    v.spacer("a", .Fill, .Fixed { pt: 10.0 })
+    let all = s.world.loop_state.sessions.len()
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if all == 0 { note(mut v, "none", "Finished sessions appear here.", mute()) }
+        for back in 0..all {
+            let i = all - 1 - back
+            let card = v.style(ui.Style { bg: .Some(well()), radius: 12.0, border_w: 1.0, border: .Some(line()) })
+            v.col_ix(i, ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 4.0 }) { mut v =>
+                let x = s.world.loop_state.sessions[i]
+                let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink()) })
+                v.text_box("what", x.intention, .Fill, .Hug, st)
+                note(mut v, "when", when(x.started_ms, s.zone_s), mute())
+                note(mut v, "long", "${flowmo.engine.length(x.focus_ms)} focused, ${flowmo.engine.length(x.break_ms)} break earned", champagne())
+                for c in 0..x.captures.len() { v.row_ix(c, ui.Box {}) { mut v => note(mut v, "p", "Parked: ${x.captures[c]}", mute()) } }
+                if x.next_step is .Some(n) { note(mut v, "next", "Next: ${n}", ink()) }
+                if s.world.loop_state.live is .None {
+                    link(mut v, "use", if x.next_step is .Some(_) { "Use next step" } else { "Use intention" }, .UseSession(i))
+                }
+            }
+        }
+    }
+}

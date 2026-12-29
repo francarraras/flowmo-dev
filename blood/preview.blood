@@ -1,0 +1,54 @@
+/// Draws one screen with made-up data and no macOS around it, for screenshots:
+/// `./preview focus --headless-render focus.png --frames 2`
+namespace flowmo.preview
+
+const NOW: i64 = 1_767_020_400_000
+const MIN: i64 = 60_000
+
+priv fn chosen(name: str) -> flowmo.guard.Chosen { flowmo.guard.Chosen { bundle: "preview.${name}", name: name.clone() } }
+
+/// Drives the real engine to the wanted screen, so a preview can't show a state the app can't reach.
+pub fn scene(name: str) -> flowmo.app.App fails { flowmo.engine.Refused } {
+    let s = flowmo.app.App { now: NOW }
+    if name == "first" { return s }
+    let w = flowmo.engine.Loop {}
+    w.apply(.Start("Outline the talk"), NOW - 190 * MIN)?
+    w.apply(.Skip, NOW - 189 * MIN)?
+    w.apply(.Capture("Ask Ana about the venue"), NOW - 160 * MIN)?
+    w.apply(.StopFocus, NOW - 139 * MIN)?
+    w.apply(.Skip, NOW - 130 * MIN)?
+    w.apply(.SetRecallText("Write the opening story"), NOW - 129 * MIN)?
+    w.apply(.Skip, NOW - 129 * MIN)?
+    w.apply(.Skip, NOW - 128 * MIN)?
+    s.world.guarded = [chosen("Slack"), chosen("Messages"), chosen("Discord")]
+    s.apps = [chosen(n) for n in ["Calendar", "Discord", "Mail", "Messages", "Music", "Notes", "Slack", "Spotify", "Xcode"]]
+    s.draft = "Write the opening story"
+    if name == "history" { s.screen = .History }
+    if name == "apps" { s.screen = .Apps }
+    let live = name != "history" && name != "apps" && name != "idle"
+    if live { w.apply(.Start("Write the opening story"), NOW - 26 * MIN)?; s.draft = "" }
+    if name == "prime" { w.live = .None; w.apply(.Start("Write the opening story"), NOW - 35_000)? }
+    let focus = ["focus", "park", "ask", "paused", "break", "recall", "close"]
+    for f in focus { if f == name { w.apply(.Skip, NOW - 25 * MIN - 12_000)? } }
+    if name == "park" { s.thought = .Some("Send the invoice") }
+    if name == "paused" { w.apply(.PauseForRecovery, NOW)? }
+    if name == "break" || name == "recall" || name == "close" { w.apply(.StopFocus, NOW - 2 * MIN)? }
+    if name == "recall" || name == "close" { w.apply(.Skip, NOW - 1 * MIN)?; w.apply(.SetRecallText("Tighten the second paragraph"), NOW)? }
+    if name == "close" { w.apply(.Skip, NOW)? }
+    w.sync(NOW)
+    s.world.loop_state = move w
+    if name == "ask" {
+        let slack = flowmo.guard.Running { proc: .{ pid: 5, bundle: "preview.Slack" }, name: "Slack" }
+        let snap = flowmo.guard.Snapshot { front: .Some(slack.clone()), chosen: [slack.clone()] }
+        let _ = s.guard.look(true, s.world.guarded, snap, NOW)
+    }
+    s
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let name = std.sys.Env.arg(0) ?? "idle"
+        let s = try { scene(name)? } catch { _why => return 3 }
+        ui.app.run("Flowmo", flowmo.views.W, flowmo.views.H, move s, flowmo.views.draw, { mut _s, move _m, mut _c => })
+    }
+}
