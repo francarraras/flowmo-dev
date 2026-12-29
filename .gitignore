@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 dist/
+blood/.blood/
 .DS_Store
 xcuserdata/
 *.xcuserstate

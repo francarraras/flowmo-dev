@@ -1,0 +1,245 @@
+/// The only file that talks to macOS. Every call here is a public AppKit or Foundation method that
+/// needs no special permission: Flowmo hides apps the way Cmd-H does, and never ends one.
+namespace flowmo.mac
+
+/// An Objective-C object. Nothing here is kept past the call that fetched it, except the activity
+/// token, which is retained by hand.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service Cocoa {
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
+
+    @objc_class("NSWorkspace") fn workspace_class() -> Obj
+    @objc_class("NSRunningApplication") fn running_class() -> Obj
+    @objc_class("NSApplication") fn application_class() -> Obj
+    @objc_class("NSProcessInfo") fn process_class() -> Obj
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc_class("NSBundle") fn bundle_class() -> Obj
+    @objc_class("NSSound") fn sound_class() -> Obj
+
+    @objc("sharedWorkspace") fn workspace(c: Obj) -> Obj
+    @objc("frontmostApplication") fn frontmost(ws: Obj) -> Option<Obj>
+    @objc("runningApplications") fn running(ws: Obj) -> Obj
+    @objc("runningApplicationWithProcessIdentifier:") fn with_pid(c: Obj, pid: i32) -> Option<Obj>
+    @objc("runningApplicationsWithBundleIdentifier:") fn with_bundle(c: Obj, id: Obj) -> Obj
+    @objc("currentApplication") fn current(c: Obj) -> Obj
+
+    @objc("processIdentifier") fn pid(a: Obj) -> i32
+    @objc("bundleIdentifier") fn bundle_id(a: Obj) -> Option<Obj>
+    @objc("localizedName") fn name(a: Obj) -> Option<Obj>
+    @objc("launchDate") fn launched(a: Obj) -> Option<Obj>
+    @objc("timeIntervalSince1970") fn seconds(date: Obj) -> f64
+    @objc("activationPolicy") fn policy(a: Obj) -> i64
+    @objc("isHidden") fn is_hidden(a: Obj) -> bool
+    @objc("hide") fn hide(a: Obj) -> bool
+    @objc("unhide") fn unhide(a: Obj) -> bool
+    @objc("activateWithOptions:") fn activate(a: Obj, options: u64) -> bool
+
+    @objc("count") fn count(array: Obj) -> u64
+    @objc("objectAtIndex:") fn item(array: Obj, i: u64) -> Obj
+    @objc("stringWithUTF8String:") fn string(c: Obj, text: std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn text(s: Obj) -> Option<str>
+
+    @objc("sharedApplication") fn app(c: Obj) -> Obj
+    @objc("windows") fn windows(app: Obj) -> Obj
+    @objc("hide:") fn hide_self(app: Obj, sender: Option<Obj>)
+    @objc("unhideWithoutActivation") fn unhide_self(app: Obj)
+    @objc("activateIgnoringOtherApps:") fn activate_self(app: Obj, flag: bool)
+
+    @objc("canBecomeMainWindow") fn can_be_main(w: Obj) -> bool
+    @objc("styleMask") fn style(w: Obj) -> u64
+    @objc("setStyleMask:") fn set_style(w: Obj, mask: u64)
+    @objc("setCollectionBehavior:") fn set_spaces(w: Obj, behavior: u64)
+    @objc("setLevel:") fn set_level(w: Obj, level: i64)
+    @objc("isOnActiveSpace") fn on_active_space(w: Obj) -> bool
+    @objc("isMiniaturized") fn is_mini(w: Obj) -> bool
+    @objc("deminiaturize:") fn unmini(w: Obj, sender: Option<Obj>)
+    @objc("orderOut:") fn order_out(w: Obj, sender: Option<Obj>)
+    @objc("orderFrontRegardless") fn order_front(w: Obj)
+    @objc("makeKeyWindow") fn make_key(w: Obj)
+
+    @objc("processInfo") fn process(c: Obj) -> Obj
+    @objc("beginActivityWithOptions:reason:") fn begin_activity(p: Obj, options: u64, reason: Obj) -> Obj
+    @objc("endActivity:") fn end_activity(p: Obj, token: Obj)
+    @objc("retain") fn retain(o: Obj) -> Obj
+    @objc("release") fn release(o: Obj)
+
+    @objc("bundleWithPath:") fn bundle_at(c: Obj, path: Obj) -> Option<Obj>
+    @objc("soundNamed:") fn sound(c: Obj, name: Obj) -> Option<Obj>
+    @objc("play") fn play(s: Obj) -> bool
+}
+
+const STYLE_RESIZABLE: u64 = 8
+const SPACE_MOVE_TO_ACTIVE: u64 = 2
+const SPACE_FULL_SCREEN_AUXILIARY: u64 = 256
+const LEVEL_NORMAL: i64 = 0
+const LEVEL_FLOATING: i64 = 3
+const POLICY_REGULAR: i64 = 0
+/// NSActivityUserInitiatedAllowingIdleSystemSleep: full speed, but the Mac may still sleep.
+const ACTIVITY_SESSION: u64 = 0x00EF_FFFF
+
+priv fn ns(text: str) -> Obj needs { Cocoa } {
+    provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str(text)? } catch { std.Malformed { .. } => c"" }
+        Cocoa.string(Cocoa.string_class(), c)
+    }
+}
+
+priv fn text_of(o: Option<Obj>) -> str needs { Cocoa } {
+    if o is .Some(s) { Cocoa.text(s) ?? "" } else { "" }
+}
+
+/// A process is the same one only if its pid, app and start time all match.
+priv fn proc_of(a: Obj) -> flowmo.guard.Proc needs { Cocoa } {
+    let launched = if Cocoa.launched(a) is .Some(d) { (Cocoa.seconds(d) * 1000.0).to_i64() } else { 0i64 }
+    flowmo.guard.Proc { pid: Cocoa.pid(a), bundle: text_of(Cocoa.bundle_id(a)), launched }
+}
+
+priv fn running_of(a: Obj) -> flowmo.guard.Running needs { Cocoa } {
+    flowmo.guard.Running { proc: proc_of(a), name: text_of(Cocoa.name(a)), hidden: Cocoa.is_hidden(a) }
+}
+
+/// The live process behind `p`, or `.None` when it quit or its pid now belongs to something else.
+priv fn find(p: flowmo.guard.Proc) -> Option<Obj> needs { Cocoa } {
+    let .Some(a) = Cocoa.with_pid(Cocoa.running_class(), p.pid) else { return .None }
+    if proc_of(a) == p { .Some(a) } else { .None }
+}
+
+/// Flowmo's own window.
+priv fn window() -> Option<Obj> needs { Cocoa } {
+    let all = Cocoa.windows(Cocoa.app(Cocoa.application_class()))
+    for i in 0..Cocoa.count(all) {
+        let w = Cocoa.item(all, i)
+        if Cocoa.can_be_main(w) || Cocoa.is_mini(w) { return .Some(w) }
+    }
+    if Cocoa.count(all) > 0 { .Some(Cocoa.item(all, 0)) } else { .None }
+}
+
+priv fn add_app(mut out: Vec<flowmo.guard.Chosen>, bundle: str, name: str) {
+    if name.is_empty() || !flowmo.guard.can_choose(bundle) || flowmo.guard.is_chosen(out, bundle) { return }
+    out.push(flowmo.guard.Chosen { bundle: bundle.clone(), name: name.clone() })
+}
+
+/// Adds the apps in a folder, looking one folder deeper for suites that keep their own.
+priv fn scan(mut out: Vec<flowmo.guard.Chosen>, dir: str, deeper: bool) needs { Cocoa, std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let path = "${dir}/${e.name}"
+        if e.name.ends_with(".app") {
+            if Cocoa.bundle_at(Cocoa.bundle_class(), ns(path)) is .Some(b) {
+                let name = e.name[0..e.name.len() - 4].clone()
+                add_app(mut out, text_of(Cocoa.bundle_id(b)), name)
+            }
+        } else if deeper && !e.name.starts_with(".") {
+            scan(mut out, path, false)
+        }
+    }
+}
+
+pub layer MacDesk: flowmo.desk.Desk needs { Cocoa, std.sys.Fs, std.sys.Env } {
+    fn look(list: Vec<flowmo.guard.Chosen>) -> flowmo.guard.Snapshot {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        let snap = flowmo.guard.Snapshot {}
+        let me = Cocoa.pid(Cocoa.current(Cocoa.running_class()))
+        if Cocoa.frontmost(Cocoa.workspace(Cocoa.workspace_class())) is .Some(a) {
+            if Cocoa.pid(a) == me { snap.self_front = true } else { snap.front = .Some(running_of(a)) }
+        }
+        for c in list {
+            let copies = Cocoa.with_bundle(Cocoa.running_class(), ns(c.bundle))
+            for i in 0..Cocoa.count(copies) { snap.chosen.push(running_of(Cocoa.item(copies, i))) }
+        }
+        snap
+    }
+
+    fn hide(p: flowmo.guard.Proc) {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        if find(p) is .Some(a) { let _ = Cocoa.hide(a) }
+    }
+
+    fn open(p: flowmo.guard.Proc) {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        if find(p) is .Some(a) {
+            if Cocoa.is_hidden(a) { let _ = Cocoa.unhide(a) }
+            let _ = Cocoa.activate(a, 0)
+        }
+    }
+
+    fn present() {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        let app = Cocoa.app(Cocoa.application_class())
+        Cocoa.unhide_self(app)
+        if window() is .Some(w) {
+            if Cocoa.is_mini(w) { Cocoa.unmini(w, .None) }
+            // A window left on another Space only follows after it has been taken off that one.
+            if !Cocoa.on_active_space(w) { Cocoa.order_out(w, .None) }
+            Cocoa.set_level(w, LEVEL_FLOATING)
+            Cocoa.order_front(w)
+            Cocoa.make_key(w)
+        }
+        Cocoa.activate_self(app, true)
+    }
+
+    fn tuck_away() {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        Cocoa.hide_self(Cocoa.app(Cocoa.application_class()), .None)
+    }
+
+    fn shape(on_top: bool) {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        if window() is .Some(w) {
+            let mask = Cocoa.style(w)
+            if mask & STYLE_RESIZABLE != 0 { Cocoa.set_style(w, mask & ~STYLE_RESIZABLE) }
+            Cocoa.set_spaces(w, SPACE_MOVE_TO_ACTIVE | SPACE_FULL_SCREEN_AUXILIARY)
+            Cocoa.set_level(w, if on_top { LEVEL_FLOATING } else { LEVEL_NORMAL })
+        }
+    }
+
+    fn stay_awake() -> u64 {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        let info = Cocoa.process(Cocoa.process_class())
+        Cocoa.retain(Cocoa.begin_activity(info, ACTIVITY_SESSION, ns("Flowmo session"))).raw
+    }
+
+    fn rest(token: u64) {
+        if token == 0 { return }
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        let held = Obj { raw: token }
+        Cocoa.end_activity(Cocoa.process(Cocoa.process_class()), held)
+        Cocoa.release(held)
+    }
+
+    fn chime() {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        if Cocoa.sound(Cocoa.sound_class(), ns("Glass")) is .Some(s) { let _ = Cocoa.play(s) }
+    }
+
+    fn installed() -> Vec<flowmo.guard.Chosen> {
+        let pool = Cocoa.pool_push()
+        defer Cocoa.pool_pop(pool)
+        let out: Vec<flowmo.guard.Chosen> = []
+        let all = Cocoa.running(Cocoa.workspace(Cocoa.workspace_class()))
+        for i in 0..Cocoa.count(all) {
+            let a = Cocoa.item(all, i)
+            if Cocoa.policy(a) == POLICY_REGULAR { add_app(mut out, text_of(Cocoa.bundle_id(a)), text_of(Cocoa.name(a))) }
+        }
+        scan(mut out, "/Applications", true)
+        scan(mut out, "/System/Applications", false)
+        if std.sys.Env.var("HOME") is .Some(home) { scan(mut out, "${home}/Applications", true) }
+        out.sort_by({ (a: flowmo.guard.Chosen, b: flowmo.guard.Chosen) -> Ordering =>
+            std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) })
+        out
+    }
+}

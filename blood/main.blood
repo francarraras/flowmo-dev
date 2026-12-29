@@ -1,0 +1,51 @@
+/// Flowmo 2.0 for Mac: opens the saved session, then runs the window until it is quit.
+namespace flowmo.main
+
+/// Where Flowmo 2.0 keeps its file. It never touches the first Flowmo's folder. `FLOWMO2_HOME`
+/// points tests somewhere else.
+priv fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("FLOWMO2_HOME") is .Some(d) { if !d.is_empty() { return d } }
+    let home = std.sys.Env.var("HOME") ?? "."
+    "${home}/Library/Application Support/Flowmo 2"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, flowmo.mac.Cocoa, flowmo.mac.MacDesk } {
+        flowmo.window.run(flowmo.app.App.open(data_dir()))
+    }
+}
+
+namespace flowmo.window
+
+/// One turn of the window. It takes any `Desk`, so tests can drive it too. False means quit.
+pub fn turn(mut r: ui.app.Runner<ui.app.Main, flowmo.app.Msg>, mut s: flowmo.app.App) -> bool
+    needs { ui.WindowHost, flowmo.desk.Desk, std.sys.Clock, std.sys.Fs }
+{
+    r.next(mut s, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "Flowmo", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size { w: flowmo.views.W, h: flowmo.views.H }, close: .Ask }
+            capacity: 1024
+        })
+        sh.on_close(.Close)
+        sh.on_quit(.Quit)
+        // Focus looks at the front app often enough that a blocked app barely appears.
+        sh.every("tick", std.time.millis(if s.world.loop_state.guarding() { 150 } else { 500 }), .Tick)
+    }, { _id, s, mut v => flowmo.views.draw(s, mut v) }, { mut s, move msg, mut cmds => s.update(move msg, mut cmds) })
+}
+
+pub fn send(mut r: ui.app.Runner<ui.app.Main, flowmo.app.Msg>, mut s: flowmo.app.App, move msg: flowmo.app.Msg)
+    needs { ui.WindowHost, flowmo.desk.Desk, std.sys.Clock, std.sys.Fs }
+{
+    let _ = r.send(mut s, ui.app.MAIN, move msg, { mut s, move msg, mut cmds => s.update(move msg, mut cmds) })
+}
+
+pub fn run(move start: flowmo.app.App) -> u8 needs { ui.WindowHost, flowmo.desk.Desk, std.sys.Clock, std.sys.Fs } {
+    let r = ui.app.Runner.open<ui.app.Main, flowmo.app.Msg>()
+    defer r.close()
+    let s = move start
+    let going = turn(mut r, mut s)
+    if !r.is_open(ui.app.MAIN) { return 2 }
+    send(mut r, mut s, .Boot)
+    while going { going = turn(mut r, mut s) }
+    0
+}

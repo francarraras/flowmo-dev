@@ -2,6 +2,8 @@
 
 See [installation](installation.md#build-from-source) for source builds.
 
+Flowmo 2.0, written in Blood, has its own [notes](../blood/README.md).
+
 ## Checks
 
 ```sh

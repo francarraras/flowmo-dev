@@ -1,0 +1,84 @@
+name: Flowmo 2 (Blood)
+
+on:
+  pull_request:
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.26
+  # The commit the v0.0.26 tag points at, so the installer can't change under us.
+  BLOOD_COMMIT: 5e39bf1df33b6f948a10ad29dc8060682bf0233d
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sw_vers -productVersion
+          curl -fsSL --proto '=https' "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood check --all-errors
+
+      - name: Tests
+        run: blood test
+
+      - name: Build the app
+        run: ./bundle.sh "$RUNNER_TEMP/app"
+
+      - name: Block a real app
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          blood build flowmo.smoke.main -o "$RUNNER_TEMP/flowmo-smoke"
+          FLOWMO2_SHOTS=1 FLOWMO2_HOME="$RUNNER_TEMP/smoke" perl -e 'alarm 120; exec @ARGV' "$RUNNER_TEMP/flowmo-smoke"
+
+      - name: Open the built app
+        run: |
+          pkill -x Calculator || true
+          export FLOWMO2_HOME="$RUNNER_TEMP/launch"
+          mkdir -p "$FLOWMO2_HOME"
+          "$RUNNER_TEMP/app/Flowmo 2.app/Contents/MacOS/Flowmo2" &
+          app=$!
+          sleep 6
+          screencapture -x "$RUNNER_TEMP/smoke/3-built-app.png" || true
+          kill -0 "$app"
+          kill "$app"
+
+      - name: Pack
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP"/smoke/*.png "$RUNNER_TEMP/out/" 2>/dev/null || true
+          if [ -d "$RUNNER_TEMP/app/Flowmo 2.app" ]; then
+            ditto -c -k --keepParent "$RUNNER_TEMP/app/Flowmo 2.app" "$RUNNER_TEMP/out/Flowmo-2.zip"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: flowmo-2
+          path: ${{ runner.temp }}/out
+          retention-days: 14

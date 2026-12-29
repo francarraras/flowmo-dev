@@ -130,3 +130,14 @@ setup, not proof of foreground interception. SHA-256: `54a3d58f2154cd754071fa9ff
 No new artwork, external dependency, font, or app resource was added. The macOS
 window capture includes system chrome and follows the existing documentation
 screenshot notices.
+
+## Flowmo 2.0 in Blood — 2026-12-29
+
+`blood/` is new code written for this repository with Claude Code. It follows
+this repository's product and visual notes. Its session contract,
+`blood/contract/session-loop.json`, comes unchanged from the browser version's
+branch of this repository. Its icon is the current Flowmo icon.
+
+It depends on Blood 0.0.26 from `anomalyco/blood`, commit
+`5e39bf1df33b6f948a10ad29dc8060682bf0233d` (MIT). Other Blood apps were read to
+learn the language's conventions; no code was copied from them.

@@ -1,0 +1,58 @@
+namespace flowmo.store_tests
+
+priv fn busy() -> flowmo.store.World fails { flowmo.engine.Refused } {
+    let w = flowmo.store.World { on_top: true, seen_ms: 700_000, guarded: [flowmo.guard.Chosen { bundle: "test.chat", name: "Chat \"beta\"" }] }
+    w.loop_state.apply(.Start("Écrire le plan"), 0)?
+    w.loop_state.apply(.Skip, 100_000)?
+    w.loop_state.apply(.Capture("call back"), 200_000)?
+    w
+}
+
+test "a saved world comes back the same" {
+    provide { std.sys.MemFs } {
+        let w = busy()?
+        flowmo.store.save("/data/flowmo", w)?
+        let got = flowmo.store.open("/data/flowmo", 1)?
+        assert got.set_aside is .None
+        assert got.world.loop_state == w.loop_state
+        assert got.world.guarded == w.guarded
+        assert got.world.on_top && got.world.seen_ms == 700_000
+    }
+}
+
+test "a first launch starts empty" {
+    provide { std.sys.MemFs } {
+        let got = flowmo.store.open("/nowhere", 1)?
+        assert got.world.loop_state.live is .None
+        assert got.world.loop_state.sessions.is_empty()
+    }
+}
+
+test "a damaged file is kept beside a fresh one" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/world.json", std.bytes.of_str("{\"version\":1,\"loop"))?
+        let got = flowmo.store.open("/d", 42)?
+        assert got.set_aside == .Some("/d/world-damaged-42.json")
+        assert std.sys.Fs.read_text("/d/world-damaged-42.json")? == "{\"version\":1,\"loop"
+        assert !std.sys.Fs.exists("/d/world.json")?
+    }
+}
+
+test "a file from a newer Flowmo is left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        flowmo.store.save("/d", flowmo.store.World { version: 2 })?
+        let locked = try { let _ = flowmo.store.open("/d", 1)?; false } catch { flowmo.store.Locked {} => true }
+        assert locked
+        assert std.sys.Fs.exists("/d/world.json")?
+    }
+}
+
+test "recovery stops the clock where Flowmo was last seen" {
+    let w = busy()?
+    w.recover()
+    let .Some(l) = w.loop_state.live else { assert false; return }
+    assert l.is_paused()
+    assert l.elapsed(99_000_000) == 600_000
+}

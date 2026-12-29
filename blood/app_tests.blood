@@ -1,0 +1,177 @@
+/// Whole sessions through the same messages the buttons send, with a pretend Mac and clock.
+namespace flowmo.app_tests
+
+priv const CHAT: flowmo.guard.Chosen = flowmo.guard.Chosen { bundle: "test.chat", name: "Chat" }
+
+/// Chat comes forward for one second at 100 s and is hidden the rest of the time.
+priv layer Noisy: flowmo.desk.Desk needs { std.sys.Clock } {
+    fn look(_list: Vec<flowmo.guard.Chosen>) -> flowmo.guard.Snapshot {
+        let at = std.time.wall_ns() / 1_000_000_000
+        let chat = flowmo.guard.Running { proc: .{ pid: 9, bundle: "test.chat" }, name: "Chat", hidden: at != 100 }
+        let snap = flowmo.guard.Snapshot { chosen: [chat.clone()] }
+        if at == 100 { snap.front = .Some(move chat) } else { snap.self_front = true }
+        snap
+    }
+    fn hide(_p: flowmo.guard.Proc) {}
+    fn open(_p: flowmo.guard.Proc) {}
+    fn present() {}
+    fn tuck_away() {}
+    fn shape(_on_top: bool) {}
+    fn stay_awake() -> u64 { 7 }
+    fn rest(token: u64) { assert token == 7 }
+    fn chime() {}
+    fn installed() -> Vec<flowmo.guard.Chosen> { [CHAT.clone()] }
+}
+
+priv fn send(mut s: flowmo.app.App, move msg: flowmo.app.Msg) needs { flowmo.desk.Desk, std.sys.Clock, std.sys.Fs } {
+    let cmds = ui.Cmds.new<flowmo.app.Msg>()
+    s.update(move msg, mut cmds)
+}
+
+/// Lets time pass with ticks as often as the app gets them.
+priv fn pass(mut s: flowmo.app.App, secs: i64) needs { flowmo.desk.Desk, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs } {
+    for _ in 0..secs {
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        send(mut s, .Tick)
+    }
+}
+
+test "a whole session, clicked through" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        send(mut s, .Start)
+        assert s.phase() is .None
+        send(mut s, .Draft("  Write  "))
+        send(mut s, .Start)
+        assert s.phase() == .Some(flowmo.engine.Phase.Prime)
+        pass(mut s, 5)
+        send(mut s, .Next)
+        pass(mut s, 50)
+        send(mut s, .Park)
+        send(mut s, .Thought("call back"))
+        send(mut s, .KeepThought)
+        assert s.thought is .None
+        send(mut s, .EndFocus)
+        pass(mut s, 11)
+        assert s.phase() == .Some(flowmo.engine.Phase.Recall)
+        send(mut s, .NextStep("page two"))
+        send(mut s, .Next)
+        send(mut s, .Next)
+        assert s.phase() is .None
+        assert s.draft == "page two"
+        let again = flowmo.app.App.open("/f")
+        assert again.world.loop_state.sessions.len() == 1
+        assert again.world.loop_state.sessions[0].focus_ms == 50_000
+        assert again.world.loop_state.sessions[0].captures == ["call back"]
+        assert again.draft == "page two"
+    }
+}
+
+test "a blocked app raises the question, and staying clears it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        send(mut s, .Show(.Apps))
+        send(mut s, .Choose(0))
+        assert s.world.guarded == [CHAT.clone()]
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        send(mut s, .Next)
+        send(mut s, .Show(.History))
+        pass(mut s, 99)
+        assert s.guard.asking is .None
+        pass(mut s, 2)
+        assert s.guard.asking is .Some(_)
+        assert s.screen is .Session
+        send(mut s, .Stay)
+        assert s.guard.asking is .None
+        assert s.phase() == .Some(flowmo.engine.Phase.Focus)
+    }
+}
+
+test "ending focus drops a pending question" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        s.world.guarded = [CHAT.clone()]
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        send(mut s, .Next)
+        pass(mut s, 101)
+        assert s.guard.asking is .Some(_)
+        send(mut s, .EndFocus)
+        assert s.guard.asking is .None
+    }
+}
+
+test "sleep stops the clock at the last moment awake" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        send(mut s, .Next)
+        pass(mut s, 30)
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        send(mut s, .Tick)
+        let .Some(l) = s.world.loop_state.live else { assert false; return }
+        assert l.is_paused() && l.elapsed(s.now) == 30_000
+        send(mut s, .Continue)
+        pass(mut s, 10)
+        let .Some(m) = s.world.loop_state.live else { assert false; return }
+        assert m.elapsed(s.now) == 40_000
+    }
+}
+
+test "sleep is noticed even when a button is the first thing after waking" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        send(mut s, .Next)
+        pass(mut s, 30)
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        send(mut s, .EndFocus)
+        let .Some(l) = s.world.loop_state.live else { assert false; return }
+        assert l.is_paused() && l.elapsed(s.now) == 30_000
+    }
+}
+
+test "a crash or a quit reopens paused, with time away left out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        let s = flowmo.app.App.open("/f")
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        send(mut s, .Next)
+        pass(mut s, 35)
+        std.sys.Clock.Test.advance(std.time.seconds(7200))
+        let crashed = flowmo.app.App.open("/f")
+        let .Some(l) = crashed.world.loop_state.live else { assert false; return }
+        assert l.is_paused()
+        assert l.elapsed(crashed.now) >= 25_000 && l.elapsed(crashed.now) <= 35_000
+    }
+}
+
+test "a file that can't be opened is never written over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Noisy } {
+        flowmo.store.save("/f", flowmo.store.World { version: 9 })?
+        let before = std.sys.Fs.read_text("/f/world.json")?
+        let s = flowmo.app.App.open("/f")
+        assert s.read_only && s.notice is .Some(_)
+        send(mut s, .Draft("Write"))
+        send(mut s, .Start)
+        assert std.sys.Fs.read_text("/f/world.json")? == before
+    }
+}
+
+test "every screen lays out inside the window" {
+    for name in ["first", "idle", "prime", "focus", "park", "ask", "paused", "break", "recall", "close", "apps", "history"] {
+        let s = flowmo.preview.scene(name)?
+        let scene = ui.Scene.open<flowmo.app.Msg>(1024, flowmo.views.W, flowmo.views.H)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, flowmo.views.draw)
+        if name == "apps" || name == "history" { continue }
+        let .Some(acts) = scene.rect_of(ui.key("root").child("acts")) else { assert false; return }
+        let .Some(foot) = scene.rect_of(ui.key("root").child("foot")) else { assert false; return }
+        assert acts.y + acts.h <= foot.y
+        assert foot.y + foot.h <= flowmo.views.H
+    }
+}

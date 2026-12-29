@@ -1,0 +1,152 @@
+/// Runs every scenario in `contract/session-loop.json`, the rules shared by all Flowmo engines.
+namespace flowmo.engine_tests
+
+priv fn event_of(name: str, text: str) -> Option<flowmo.engine.Event> {
+    match name {
+        "start" => .Some(.Start(text.clone()))
+        "skip" => .Some(.Skip)
+        "stopFocus" => .Some(.StopFocus)
+        "capture" => .Some(.Capture(text.clone()))
+        "setRecallText" => .Some(.SetRecallText(text.clone()))
+        "pauseForRecovery" => .Some(.PauseForRecovery)
+        "continue" => .Some(.Continue)
+        "restart" => .Some(.Restart)
+        "cancel" => .Some(.Cancel)
+        _ => .None
+    }
+}
+
+priv fn refused_name(r: flowmo.engine.Refused) -> str {
+    match r {
+        .NothingRunning => "nothingRunning"
+        .AlreadyRunning => "alreadyRunning"
+        .NotFocus => "notFocus"
+        .CannotCapture => "cannotCapture"
+        .NotPaused => "notPaused"
+        .CannotSetRecallText => "cannotSetRecallText"
+        .EmptyCapture => "emptyCapture"
+        .RecoveryPaused => "recoveryPaused"
+    }
+}
+
+priv fn phase_name(p: Option<flowmo.engine.Phase>) -> str {
+    match p {
+        .None => "null"
+        .Some(.Prime) => "prime"
+        .Some(.Focus) => "focus"
+        .Some(.Break) => "break"
+        .Some(.Recall) => "recall"
+        .Some(.CloseBeat) => "closeBeat"
+    }
+}
+
+/// Seconds in the contract, as text, so numbers and strings compare the same way.
+priv fn secs(ms: i64) -> str {
+    if ms % 1000 == 0 { "${ms / 1000}" } else { "${ms.to_f64() / 1000.0}" }
+}
+
+/// The engine's answer for one listed fact, or `.None` for a key this test does not know.
+priv fn fact(s: flowmo.engine.Loop, key: str, now: i64) -> Option<str> {
+    let last = s.sessions.len()
+    match key {
+        "phase" => return .Some(phase_name(s.phase()))
+        "completed" => return .Some("${last}")
+        "lastFocus" => return .Some(if last > 0 { secs(s.sessions[last - 1].focus_ms) } else { "missing" })
+        "lastBreak" => return .Some(if last > 0 { secs(s.sessions[last - 1].break_ms) } else { "missing" })
+        "lastNextStep" => return .Some(if last > 0 { s.sessions[last - 1].next_step.clone() ?? "null" } else { "missing" })
+        _ => {}
+    }
+    let .Some(l) = s.live else { return .None }
+    match key {
+        "elapsed" => .Some(secs(l.elapsed(now)))
+        "remaining" => .Some(secs(l.remaining(now)))
+        "focus" => .Some(secs(l.focus(now)))
+        "earned" => .Some(secs(flowmo.engine.earned_break(l.focus(now))))
+        "captures" => .Some("${l.captures.len()}")
+        "paused" => .Some("${l.is_paused()}")
+        "intention" => .Some(l.intention.clone())
+        _ => .None
+    }
+}
+
+priv fn plain(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s }
+    if v.as_bool() is .Some(b) { return "${b}" }
+    if v.is_null() { return "null" }
+    if v.as_f64() is .Some(n) { return secs((n * 1000.0).to_i64()) }
+    "?"
+}
+
+const FACTS: [str; 13] = [
+    "phase", "elapsed", "remaining", "earned", "focus", "captures", "paused"
+    "completed", "lastFocus", "lastBreak", "lastNextStep", "intention", "error"
+]
+
+test "the engine passes every shared session scenario" {
+    provide { std.sys.SystemFs } {
+        let doc = std.json.Value.parse(std.sys.Fs.read_text("contract/session-loop.json")?)?
+        let scenarios = doc.get("scenarios")?
+        assert scenarios.len() == 9
+        let checked: u64 = 0
+        for i in 0..scenarios.len() {
+            let sc = scenarios.at(i)?
+            let name = plain(sc.get("name")?)
+            let s = flowmo.engine.Loop {}
+            let steps = sc.get("steps")?
+            for j in 0..steps.len() {
+                let step = steps.at(j)?
+                // A nonzero start proves nothing depends on small numbers.
+                let now = 1_767_000_000_000i64 + ((step.get("at")?.as_f64() ?? 0.0) * 1000.0).to_i64()
+                let ev = plain(step.get("event")?)
+                let text = if step.get_view("text") is .Some(t) { plain(t) } else { "" }
+                let error = ""
+                if ev == "sync" { s.sync(now) } else {
+                    let .Some(e) = event_of(ev, text) else { assert false; return }
+                    error = try { s.apply(e, now)?; "" } catch { why => refused_name(why) }
+                }
+                let want_error = if step.get_view("error") is .Some(e) { plain(e) } else { "" }
+                std.test.assert_eq("${name} step ${j} error", error, want_error)
+                for key in FACTS {
+                    if key == "error" { continue }
+                    if step.get_view(key) is .Some(want) {
+                        std.test.assert_eq("${name} step ${j} ${key}", fact(s, key, now) ?? "unknown", plain(want))
+                        checked += 1
+                    }
+                }
+            }
+        }
+        assert checked > 100
+    }
+}
+
+test "a clock set backwards never shows negative time" {
+    let s = flowmo.engine.Loop {}
+    s.apply(.Start("write"), 500_000)?
+    s.apply(.Skip, 500_000)?
+    let .Some(l) = s.live else { assert false; return }
+    assert l.elapsed(400_000) == 0
+}
+
+test "only running focus guards apps" {
+    let s = flowmo.engine.Loop {}
+    assert !s.guarding()
+    s.apply(.Start("write"), 0)?
+    assert !s.guarding()
+    s.apply(.Skip, 0)?
+    assert s.guarding()
+    s.apply(.PauseForRecovery, 1000)?
+    assert !s.guarding()
+    s.apply(.Continue, 2000)?
+    assert s.guarding()
+    s.apply(.StopFocus, 9000)?
+    assert !s.guarding()
+}
+
+test "clocks and lengths read plainly" {
+    assert flowmo.engine.clock(0) == "0:00"
+    assert flowmo.engine.clock(59_999) == "0:59"
+    assert flowmo.engine.clock(59_001, true) == "1:00"
+    assert flowmo.engine.clock(3_661_000) == "1:01:01"
+    assert flowmo.engine.length(45_000) == "45s"
+    assert flowmo.engine.length(3_900_000) == "1h 05m"
+}

@@ -4,6 +4,9 @@ Notable changes are recorded here.
 
 ## Unreleased
 
+- Started Flowmo 2.0 for Mac in `blood/`, a separate app written in Blood. Focus hides every
+  app you chose from the start, hides them again when they come back, and asks before letting
+  one through. The Swift apps are unchanged.
 - Added matching Canvas illustrations to the existing Mac/iPhone first-use
   tutorial. Native accessible instructions, Skip, replay, and one-time completion
   behavior are retained.

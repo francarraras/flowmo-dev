@@ -1,0 +1,106 @@
+{
+  "about": "Session rules shared by every Flowmo engine. Times are seconds from the start of the scenario. Each step applies one event (or only syncs), then checks the listed facts.",
+  "scenarios": [
+    {
+      "name": "full loop at the default ratio",
+      "steps": [
+        { "at": 0, "event": "start", "text": "  write  ", "phase": "prime", "remaining": 120, "intention": "write" },
+        { "at": 30, "event": "skip", "phase": "focus", "elapsed": 0 },
+        { "at": 1530, "event": "sync", "phase": "focus", "elapsed": 1500, "earned": 300 },
+        { "at": 1600, "event": "capture", "text": " call back ", "phase": "focus", "captures": 1 },
+        { "at": 3030, "event": "stopFocus", "phase": "break", "remaining": 600, "focus": 3000, "earned": 600 },
+        { "at": 3130, "event": "skip", "phase": "recall", "remaining": 180 },
+        { "at": 3140, "event": "setRecallText", "text": " page two ", "phase": "recall" },
+        { "at": 3150, "event": "skip", "phase": "closeBeat", "focus": 3000 },
+        { "at": 9000, "event": "sync", "phase": "closeBeat", "focus": 3000 },
+        { "at": 9000, "event": "skip", "phase": null, "completed": 1, "lastFocus": 3000, "lastBreak": 600, "lastNextStep": "page two" }
+      ]
+    },
+    {
+      "name": "timed phases catch up from their own deadlines",
+      "steps": [
+        { "at": 0, "event": "start", "text": "read", "phase": "prime" },
+        { "at": 119.5, "event": "sync", "phase": "prime", "remaining": 0.5 },
+        { "at": 720, "event": "sync", "phase": "focus", "elapsed": 600, "earned": 120 },
+        { "at": 720, "event": "stopFocus", "phase": "break", "remaining": 120 },
+        { "at": 900, "event": "sync", "phase": "recall", "remaining": 120 },
+        { "at": 5000, "event": "sync", "phase": "closeBeat", "focus": 600, "completed": 0 }
+      ]
+    },
+    {
+      "name": "a skip never lands on a phase the person has not seen",
+      "steps": [
+        { "at": 0, "event": "start", "text": "read", "phase": "prime" },
+        { "at": 130, "event": "skip", "phase": "focus", "elapsed": 10 }
+      ]
+    },
+    {
+      "name": "focus has no deadline",
+      "steps": [
+        { "at": 0, "event": "start", "text": "long", "phase": "prime" },
+        { "at": 0, "event": "skip", "phase": "focus" },
+        { "at": 36000, "event": "sync", "phase": "focus", "elapsed": 36000, "earned": 7200 }
+      ]
+    },
+    {
+      "name": "recovery freezes focus and time away never counts",
+      "steps": [
+        { "at": 0, "event": "start", "text": "draft", "phase": "prime" },
+        { "at": 0, "event": "skip", "phase": "focus" },
+        { "at": 600, "event": "pauseForRecovery", "phase": "focus", "paused": true, "elapsed": 600 },
+        { "at": 9000, "event": "sync", "phase": "focus", "paused": true, "elapsed": 600 },
+        { "at": 9000, "event": "stopFocus", "error": "recoveryPaused", "phase": "focus", "elapsed": 600 },
+        { "at": 9000, "event": "capture", "text": "x", "error": "recoveryPaused", "captures": 0 },
+        { "at": 9000, "event": "continue", "phase": "focus", "paused": false, "elapsed": 600 },
+        { "at": 9300, "event": "stopFocus", "phase": "break", "focus": 900, "remaining": 180 }
+      ]
+    },
+    {
+      "name": "recovery freezes a break",
+      "steps": [
+        { "at": 0, "event": "start", "text": "draft", "phase": "prime" },
+        { "at": 0, "event": "skip", "phase": "focus" },
+        { "at": 1000, "event": "stopFocus", "phase": "break", "remaining": 200 },
+        { "at": 1050, "event": "pauseForRecovery", "phase": "break", "paused": true, "remaining": 150 },
+        { "at": 5000, "event": "continue", "phase": "break", "paused": false, "remaining": 150 },
+        { "at": 5150, "event": "sync", "phase": "recall", "remaining": 180 }
+      ]
+    },
+    {
+      "name": "restart discards the frozen session and keeps the intention",
+      "steps": [
+        { "at": 0, "event": "start", "text": "draft", "phase": "prime" },
+        { "at": 0, "event": "skip", "phase": "focus" },
+        { "at": 600, "event": "pauseForRecovery", "phase": "focus", "paused": true },
+        { "at": 700, "event": "restart", "phase": "prime", "paused": false, "remaining": 120, "intention": "draft", "completed": 0 }
+      ]
+    },
+    {
+      "name": "actions outside their phase are refused",
+      "steps": [
+        { "at": 0, "event": "skip", "error": "nothingRunning", "phase": null },
+        { "at": 0, "event": "start", "text": "draft", "phase": "prime" },
+        { "at": 1, "event": "start", "text": "other", "error": "alreadyRunning", "intention": "draft" },
+        { "at": 1, "event": "stopFocus", "error": "notFocus", "phase": "prime" },
+        { "at": 1, "event": "capture", "text": "x", "error": "cannotCapture", "phase": "prime" },
+        { "at": 1, "event": "continue", "error": "notPaused", "phase": "prime" },
+        { "at": 1, "event": "setRecallText", "text": "x", "error": "cannotSetRecallText", "phase": "prime" },
+        { "at": 2, "event": "skip", "phase": "focus" },
+        { "at": 3, "event": "capture", "text": "   ", "error": "emptyCapture", "captures": 0 },
+        { "at": 4, "event": "cancel", "phase": null, "completed": 0 }
+      ]
+    },
+    {
+      "name": "a blank next step is not saved",
+      "steps": [
+        { "at": 0, "event": "start", "text": "draft", "phase": "prime" },
+        { "at": 0, "event": "skip", "phase": "focus" },
+        { "at": 50, "event": "stopFocus", "phase": "break", "remaining": 10 },
+        { "at": 50, "event": "skip", "phase": "recall" },
+        { "at": 51, "event": "setRecallText", "text": "  ", "phase": "recall" },
+        { "at": 52, "event": "skip", "phase": "closeBeat" },
+        { "at": 53, "event": "skip", "phase": null, "completed": 1, "lastFocus": 50, "lastBreak": 10, "lastNextStep": null }
+      ]
+    }
+  ]
+}

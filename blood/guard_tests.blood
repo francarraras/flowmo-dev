@@ -1,0 +1,220 @@
+/// The guard against a pretend Mac whose apps can be as stubborn as real ones.
+namespace flowmo.guard_tests
+
+struct App {
+    pid: i32
+    bundle: str
+    hidden: bool = false
+    /// Hide requests this app ignores before obeying, as a launching app does.
+    ignores: i64 = 0
+    /// Comes back to the front by itself this many times after being hidden.
+    returns: i64 = 0
+}
+
+struct Mac {
+    apps: Vec<App> = []
+    /// Pid in front; 0 is Flowmo.
+    front: i32 = 0
+    asks: u64 = 0
+    now: i64 = 1_000_000
+    guard: flowmo.guard.Guard = flowmo.guard.Guard.new()
+    list: Vec<flowmo.guard.Chosen> = []
+}
+
+const NOTES: i32 = 10
+const CHAT: i32 = 20
+const VIDEO: i32 = 30
+
+fn desk() -> Mac {
+    Mac {
+        apps: [App { pid: NOTES, bundle: "test.notes" }, App { pid: CHAT, bundle: "test.chat" }, App { pid: VIDEO, bundle: "test.video" }]
+        list: [flowmo.guard.Chosen { bundle: "test.chat", name: "Chat" }, flowmo.guard.Chosen { bundle: "test.video", name: "Video" }]
+    }
+}
+
+fn running(a: App) -> flowmo.guard.Running {
+    flowmo.guard.Running { proc: .{ pid: a.pid, bundle: a.bundle.clone(), launched: 7 }, name: a.bundle.clone(), hidden: a.hidden }
+}
+
+fn Mac.at(m: Mac, pid: i32) -> u64 {
+    for i in 0..m.apps.len() { if m.apps[i].pid == pid { return i } }
+    assert false
+    0
+}
+
+fn Mac.is_hidden(m: Mac, pid: i32) -> bool { m.apps[m.at(pid)].hidden }
+
+/// The person clicks an app in the Dock.
+fn Mac.click(mut m: Mac, pid: i32) {
+    if pid != 0 { let i = m.at(pid); m.apps[i].hidden = false }
+    m.front = pid
+}
+
+fn Mac.obey(mut m: Mac, acts: Vec<flowmo.guard.Action>) {
+    for act in acts {
+        match act {
+            .Hide(p) => {
+                let i = m.at(p.pid)
+                if m.apps[i].ignores > 0 { m.apps[i].ignores -= 1; continue }
+                m.apps[i].hidden = true
+                if m.front == p.pid { m.front = NOTES }
+            }
+            .Ask => { m.asks += 1; m.front = 0 }
+            .Open(p) | .Return(p) => m.click(p.pid)
+        }
+    }
+}
+
+fn Mac.tick(mut m: Mac, on: bool = true) {
+    let snap = flowmo.guard.Snapshot { self_front: m.front == 0 }
+    for a in m.apps {
+        if a.pid == m.front { snap.front = .Some(running(a)) }
+        if a.pid != NOTES { snap.chosen.push(running(a)) }
+    }
+    let acts = m.guard.look(on, m.list, snap, m.now)
+    m.obey(acts)
+    // A stubborn app pushes itself forward again after being hidden.
+    for i in 0..m.apps.len() {
+        if m.apps[i].hidden && m.apps[i].returns > 0 { m.apps[i].returns -= 1; let pid = m.apps[i].pid; m.click(pid); break }
+    }
+    m.now += 150
+}
+
+fn Mac.run(mut m: Mac, ticks: u64) { for _ in 0..ticks { m.tick() } }
+
+test "starting focus hides every chosen app and leaves work alone" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(2)
+    assert m.is_hidden(CHAT) && m.is_hidden(VIDEO)
+    assert !m.is_hidden(NOTES)
+    assert m.asks == 0
+}
+
+test "opening a chosen app hides it and asks once" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    m.click(CHAT)
+    m.run(20)
+    assert m.is_hidden(CHAT)
+    assert m.asks == 1
+    assert m.front == 0
+    assert m.guard.asking is .Some(_)
+}
+
+test "stay focused returns to the work app" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    m.click(CHAT)
+    m.run(3)
+    let acts = m.guard.stay()
+    m.obey(acts)
+    m.run(5)
+    assert m.front == NOTES
+    assert m.guard.asking is .None
+    assert m.is_hidden(CHAT)
+}
+
+test "open once lasts until the person leaves the app" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    m.click(CHAT)
+    m.run(3)
+    let acts = m.guard.open_once(m.now)
+    m.obey(acts)
+    m.run(50)
+    assert m.front == CHAT && !m.is_hidden(CHAT)
+    m.click(NOTES)
+    m.run(2)
+    assert m.is_hidden(CHAT)
+    m.click(CHAT)
+    m.run(3)
+    assert m.asks == 2
+    assert m.is_hidden(CHAT)
+}
+
+test "open once does not let a different chosen app through" {
+    let m = desk()
+    m.run(30)
+    m.click(CHAT)
+    m.run(3)
+    let acts = m.guard.open_once(m.now)
+    m.obey(acts)
+    m.run(3)
+    m.click(VIDEO)
+    m.run(3)
+    assert m.is_hidden(VIDEO) && m.is_hidden(CHAT)
+    assert m.asks == 2
+}
+
+test "an app that reopens itself is hidden again" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    let i = m.at(CHAT)
+    m.apps[i].returns = 4
+    m.click(CHAT)
+    m.run(20)
+    assert m.is_hidden(CHAT)
+    assert m.asks == 1
+}
+
+test "a slow launching app is hidden once it listens" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    let i = m.at(CHAT)
+    m.apps[i].ignores = 40
+    m.click(CHAT)
+    m.run(39)
+    assert m.asks == 0
+    m.run(10)
+    assert m.is_hidden(CHAT) && m.asks == 1
+}
+
+test "an app that never hides is let through" {
+    let m = desk()
+    m.click(NOTES)
+    m.run(30)
+    let i = m.at(CHAT)
+    m.apps[i].ignores = 100_000
+    m.click(CHAT)
+    m.run(200)
+    assert m.front == CHAT
+    assert m.guard.asking is .None
+    assert m.asks == 0
+}
+
+test "nothing is blocked outside focus" {
+    let m = desk()
+    m.run(30)
+    m.click(CHAT)
+    m.run(3)
+    m.tick(false)
+    assert m.guard.asking is .None
+    m.click(CHAT)
+    for _ in 0..20 { m.tick(false) }
+    assert m.front == CHAT && !m.is_hidden(CHAT)
+}
+
+test "the question goes away when the app quits" {
+    let m = desk()
+    m.run(30)
+    m.click(CHAT)
+    m.run(3)
+    assert m.guard.asking is .Some(_)
+    let i = m.at(CHAT)
+    let _ = m.apps.remove(i)?
+    m.run(2)
+    assert m.guard.asking is .None
+}
+
+test "parts of macOS cannot be chosen" {
+    assert !flowmo.guard.can_choose("com.apple.finder")
+    assert !flowmo.guard.can_choose("app.flowmo.two")
+    assert !flowmo.guard.can_choose("")
+    assert flowmo.guard.can_choose("com.tinyspeck.slackmacgap")
+}
