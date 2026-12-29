@@ -9,6 +9,7 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
     private final class FakeApplication: FocusGuardApplication {
         let focusGuardProcessIdentity: FocusGuardProcessIdentity?
         var focusGuardIsHidden = false
+        var focusGuardIsFinishedLaunching = true
         var hideAccepted = true
         var activationAccepted = true
         var activationCount = 0
@@ -162,8 +163,7 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
         defer { adapter.reconcile(world: .empty) }
         adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
 
-        let deadline = Date().addingTimeInterval(2)
-        while events.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { !events.isEmpty }
 
         XCTAssertEqual(events, [.interceptionFailedBeforePrompt])
         XCTAssertEqual(presentations, 0)
@@ -172,6 +172,106 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
         XCTAssertTrue(adapter.runtime.degraded)
         XCTAssertNil(adapter.runtime.interception)
         XCTAssertNil(adapter.runtime.allowedProcessIdentity)
+    }
+
+    func testReopenedAppThatAppearsAfterReportingHiddenIsHiddenAgain() async throws {
+        let application = FakeApplication(identity: identity)
+        application.focusGuardIsHidden = true
+        let adapter = FocusGuardAdapter { requested in requested == self.identity ? application : nil }
+        var events: [FocusGuardEvidenceEvent] = []
+        var presentations = 0
+        adapter.attach(bringForward: { presentations += 1 }, observeEvidence: { events.append($0) })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+
+        // macOS finishes showing the app after its activation notification.
+        application.focusGuardIsHidden = false
+        try await waitUntil { application.focusGuardIsHidden && presentations > 1 }
+
+        XCTAssertTrue(application.focusGuardIsHidden)
+        XCTAssertGreaterThan(presentations, 1)
+        XCTAssertNotNil(adapter.runtime.interception)
+        XCTAssertEqual(events, [.promptOfferedAfterConfirmedHide])
+    }
+
+    func testStayFocusedStillHidesAnAppThatAppearsLateWithoutPresentingAgain() async throws {
+        let application = FakeApplication(identity: identity)
+        let adapter = FocusGuardAdapter { requested in requested == self.identity ? application : nil }
+        var presentations = 0
+        adapter.attach(bringForward: { presentations += 1 })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        adapter.stayFocused()
+        application.focusGuardIsHidden = false
+        try await waitUntil { application.focusGuardIsHidden }
+
+        XCTAssertTrue(application.focusGuardIsHidden)
+        XCTAssertEqual(presentations, 1)
+        XCTAssertNil(adapter.runtime.interception)
+    }
+
+    func testOpenOnceAndInactiveGuardStopHidingAgain() async throws {
+        let application = FakeApplication(identity: identity)
+        let adapter = FocusGuardAdapter { requested in requested == self.identity ? application : nil }
+        adapter.attach(bringForward: {})
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        adapter.openOnce()
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertFalse(application.focusGuardIsHidden)
+
+        adapter.handleDeactivation(processIdentity: identity)
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        XCTAssertTrue(application.focusGuardIsHidden)
+        adapter.reconcile(world: .empty)
+        application.focusGuardIsHidden = false
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertFalse(application.focusGuardIsHidden)
+    }
+
+    func testAppThatCannotStayHiddenFailsOpenWithoutASecondOutcome() async throws {
+        let application = FakeApplication(identity: identity)
+        let adapter = FocusGuardAdapter { requested in requested == self.identity ? application : nil }
+        var events: [FocusGuardEvidenceEvent] = []
+        adapter.attach(bringForward: {}, observeEvidence: { events.append($0) })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        application.focusGuardIsHidden = false
+        application.hideAccepted = false
+        try await waitUntil { adapter.runtime.degraded }
+
+        XCTAssertTrue(adapter.runtime.degraded)
+        XCTAssertNil(adapter.runtime.interception)
+        XCTAssertEqual(events, [.promptOfferedAfterConfirmedHide])
+    }
+
+    func testSlowLaunchKeepsTryingUntilThePromptCanBeOffered() async throws {
+        let application = FakeApplication(identity: identity)
+        application.focusGuardIsFinishedLaunching = false
+        application.hideAccepted = false
+        let adapter = FocusGuardAdapter { requested in requested == self.identity ? application : nil }
+        var events: [FocusGuardEvidenceEvent] = []
+        var presentations = 0
+        adapter.attach(bringForward: { presentations += 1 }, observeEvidence: { events.append($0) })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+
+        // Longer than the limit for an app that has already launched.
+        try await Task.sleep(for: .milliseconds(1_800))
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertFalse(adapter.runtime.degraded)
+        application.focusGuardIsFinishedLaunching = true
+        application.hideAccepted = true
+        try await waitUntil { !events.isEmpty }
+
+        XCTAssertEqual(events, [.promptOfferedAfterConfirmedHide])
+        XCTAssertGreaterThanOrEqual(presentations, 1)
+        XCTAssertNotNil(adapter.runtime.interception)
     }
 
     func testQueuedHideRetryCannotHideAnAppAfterGuardBecomesInactive() async throws {
@@ -244,6 +344,43 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
         )
         XCTAssertEqual(events.last, .resumptionConfirmed)
         XCTAssertTrue(adapter.resumptionTreatmentEnabled)
+    }
+
+    func testStayFocusedCanReturnToFinder() throws {
+        let finderIdentity = FocusGuardProcessIdentity(
+            processIdentifier: 7,
+            bundleIdentifier: "com.apple.finder",
+            launchDate: identity.launchDate
+        )
+        let guardedApplication = FakeApplication(identity: identity)
+        let finder = FakeApplication(identity: finderIdentity)
+        let adapter = FocusGuardAdapter { requested in
+            switch requested {
+            case self.identity: guardedApplication
+            case finderIdentity: finder
+            default: nil
+            }
+        }
+        var events: [FocusGuardEvidenceEvent] = []
+        adapter.attach(bringForward: {}, observeEvidence: { events.append($0) })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+
+        adapter.handleActivation(processIdentity: finderIdentity, displayName: "Finder", isSelf: false)
+        XCTAssertNil(adapter.runtime.interception)
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        adapter.stayFocused()
+        XCTAssertEqual(finder.activationCount, 1)
+        adapter.handleActivation(processIdentity: finderIdentity, displayName: "Finder", isSelf: false)
+        XCTAssertEqual(events.last, .resumptionConfirmed)
+    }
+
+    func testKernelStartDateIsStableForARunningProcess() throws {
+        let processIdentifier = ProcessInfo.processInfo.processIdentifier
+        let start = try XCTUnwrap(kernelStartDate(processIdentifier: processIdentifier))
+        XCTAssertEqual(kernelStartDate(processIdentifier: processIdentifier), start)
+        XCTAssertLessThanOrEqual(start, Date())
+        XCTAssertNil(kernelStartDate(processIdentifier: -1))
     }
 
     func testStayFocusedClassifiesMissingPriorIdentityAndActivationRejection() throws {
@@ -494,6 +631,13 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
         XCTAssertEqual(result.recordedEligibleAttempts, 60)
         XCTAssertEqual(result.confirmedAttempts, 60)
         XCTAssertEqual(result.recordedFailures, 0)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(4)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private func guardedFocusWorld() throws -> World {

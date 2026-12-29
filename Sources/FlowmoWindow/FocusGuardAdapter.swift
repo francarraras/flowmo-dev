@@ -1,12 +1,28 @@
 import AppKit
 import Combine
+import Darwin
 import FlowmoCore
+
+/// macOS gives no `launchDate` for some apps, such as Finder. The kernel start
+/// time exists for every process and stays the same for its whole lifetime.
+func kernelStartDate(processIdentifier: pid_t) -> Date? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, processIdentifier]
+    guard sysctl(&name, u_int(name.count), &info, &size, nil, 0) == 0, size > 0 else {
+        return nil
+    }
+    let start = info.kp_proc.p_un.__p_starttime
+    return Date(
+        timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000
+    )
+}
 
 private func processIdentity(
     for application: NSRunningApplication
 ) -> FocusGuardProcessIdentity? {
     guard let bundleIdentifier = application.bundleIdentifier,
-        let launchDate = application.launchDate
+        let launchDate = kernelStartDate(processIdentifier: application.processIdentifier) ?? application.launchDate
     else { return nil }
     return FocusGuardProcessIdentity(
         processIdentifier: application.processIdentifier,
@@ -19,6 +35,7 @@ private func processIdentity(
 protocol FocusGuardApplication: AnyObject {
     var focusGuardProcessIdentity: FocusGuardProcessIdentity? { get }
     var focusGuardIsHidden: Bool { get }
+    var focusGuardIsFinishedLaunching: Bool { get }
     func focusGuardHide() -> Bool
     func focusGuardUnhide() -> Bool
     func focusGuardActivate() -> Bool
@@ -28,6 +45,8 @@ extension NSRunningApplication: FocusGuardApplication {
     var focusGuardProcessIdentity: FocusGuardProcessIdentity? { processIdentity(for: self) }
 
     var focusGuardIsHidden: Bool { isHidden }
+
+    var focusGuardIsFinishedLaunching: Bool { isFinishedLaunching }
 
     func focusGuardHide() -> Bool { hide() }
 
@@ -41,6 +60,12 @@ extension NSRunningApplication: FocusGuardApplication {
 @MainActor
 public final class FocusGuardAdapter: ObservableObject {
     static let resumptionConfirmationTimeout: TimeInterval = 1
+    static let hideRetryInterval: TimeInterval = 0.08
+    static let hideRetryLimit = 15
+    static let launchRetryLimit = 125
+    static let settleInterval: TimeInterval = 0.1
+    static let settleChecks = 12
+    static let settleRepresentationCheck = 2
 
     @Published public private(set) var runtime = FocusGuardRuntime()
     @Published public private(set) var observing = false
@@ -53,6 +78,7 @@ public final class FocusGuardAdapter: ObservableObject {
     private let resolveApplication: (FocusGuardProcessIdentity) -> (any FocusGuardApplication)?
     private var pendingResumption: PendingResumption?
     private var resumptionTimeoutTask: Task<Void, Never>?
+    private var settleTask: Task<Void, Never>?
 
     private struct PendingResumption {
         let id: UUID
@@ -78,6 +104,8 @@ public final class FocusGuardAdapter: ObservableObject {
         self.bringForward = bringForward
         self.observeEvidence = observeEvidence
         var ids = FocusGuard.forbiddenBundleIdentifiers
+        // Finder can never be guarded, but it is a real place to return to.
+        ids.remove("com.apple.finder")
         if let mine = Bundle.main.bundleIdentifier {
             ids.insert(mine)
         }
@@ -139,6 +167,8 @@ public final class FocusGuardAdapter: ObservableObject {
 
     public func openOnce() {
         guard let work = runtime.currentWork else { return }
+        settleTask?.cancel()
+        settleTask = nil
         guard exactApplication(for: work.processIdentity) != nil else {
             failOpen(work, recording: .openOnceNotAccepted)
             return
@@ -256,7 +286,13 @@ public final class FocusGuardAdapter: ObservableObject {
         }
     }
 
-    private func hideGuardedApp(_ work: FocusGuardWork, attempt: Int = 0) {
+    /// A launching app can ignore hide requests until it finishes launching, so
+    /// those attempts have their own, longer limit.
+    private func hideGuardedApp(
+        _ work: FocusGuardWork,
+        attempt: Int = 0,
+        launchAttempt: Int = 0
+    ) {
         guard runtime.isCurrent(work) else { return }
         guard let app = exactApplication(for: work.processIdentity) else {
             failOpen(work)
@@ -273,15 +309,74 @@ public final class FocusGuardAdapter: ObservableObject {
             runtime.degraded = false
             bringForward()
             observeEvidence(.promptOfferedAfterConfirmedHide)
+            keepHiddenWhileSettling(work)
             return
         }
-        if attempt < 3 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                self?.hideGuardedApp(work, attempt: attempt + 1)
+        let stillLaunching =
+            !app.focusGuardIsFinishedLaunching && launchAttempt < Self.launchRetryLimit
+        if stillLaunching || attempt < Self.hideRetryLimit {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.hideRetryInterval) {
+                [weak self] in
+                self?.hideGuardedApp(
+                    work,
+                    attempt: stillLaunching ? attempt : attempt + 1,
+                    launchAttempt: stillLaunching ? launchAttempt + 1 : launchAttempt
+                )
             }
             return
         }
         failOpen(work)
+    }
+
+    /// macOS can report a reopened app as still hidden when it activates, then
+    /// show it. Keep checking briefly so that early answer is not trusted.
+    private func keepHiddenWhileSettling(_ work: FocusGuardWork) {
+        settleTask?.cancel()
+        settleTask = Task { @MainActor [weak self] in
+            var check = 0
+            var visibleChecks = 0
+            while check < Self.settleChecks || visibleChecks > 0 {
+                try? await Task.sleep(for: .seconds(Self.settleInterval))
+                guard !Task.isCancelled, let self else { return }
+                check += 1
+                guard let hidden = self.settle(work, check: check) else { return }
+                visibleChecks = hidden ? 0 : visibleChecks + 1
+                if visibleChecks >= Self.hideRetryLimit {
+                    self.failOpenAfterPrompt(work)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Returns whether the app was still hidden, or nil once this work is obsolete.
+    private func settle(_ work: FocusGuardWork, check: Int) -> Bool? {
+        guard runtime.demand == work.demand,
+            runtime.demandGeneration == work.demandGeneration,
+            runtime.allowedProcessIdentity != work.processIdentity,
+            let app = exactApplication(for: work.processIdentity)
+        else { return nil }
+
+        let hidden = app.focusGuardIsHidden
+        if !hidden {
+            _ = app.focusGuardHide()
+        }
+        // Hiding the active app makes macOS activate another one, which can cover
+        // the first presentation. Present again only while the choice is pending.
+        if runtime.isCurrent(work), !hidden || check == Self.settleRepresentationCheck {
+            bringForward()
+        }
+        return hidden
+    }
+
+    /// The prompt was already recorded, so this adds no second evidence outcome.
+    private func failOpenAfterPrompt(_ work: FocusGuardWork) {
+        var next = runtime
+        next.degraded = true
+        if next.isCurrent(work) {
+            next.interception = nil
+        }
+        runtime = next
     }
 
     private func failOpen(
@@ -308,7 +403,7 @@ public final class FocusGuardAdapter: ObservableObject {
         observeEvidence(event)
     }
 
-    private func handleDeactivation(processIdentity: FocusGuardProcessIdentity) {
+    func handleDeactivation(processIdentity: FocusGuardProcessIdentity) {
         var next = runtime
         next.deactivated(processIdentity: processIdentity)
         runtime = next
