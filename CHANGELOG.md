@@ -8,6 +8,8 @@ Notable changes are recorded here.
   after being hidden. Guard now keeps checking for about a second, waits for a
   launching app before giving up on the prompt, and orders Flowmo's window above
   other apps even when macOS declines to activate it.
+- Focus Guard's choice now opens on the desktop Space in use instead of staying
+  on the Space where Flowmo was left, and Stay focused can return to Finder.
 
 ## 1.0 (8) — Release candidate
 

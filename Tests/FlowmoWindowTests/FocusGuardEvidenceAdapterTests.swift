@@ -346,6 +346,43 @@ final class FocusGuardEvidenceAdapterTests: XCTestCase {
         XCTAssertTrue(adapter.resumptionTreatmentEnabled)
     }
 
+    func testStayFocusedCanReturnToFinder() throws {
+        let finderIdentity = FocusGuardProcessIdentity(
+            processIdentifier: 7,
+            bundleIdentifier: "com.apple.finder",
+            launchDate: identity.launchDate
+        )
+        let guardedApplication = FakeApplication(identity: identity)
+        let finder = FakeApplication(identity: finderIdentity)
+        let adapter = FocusGuardAdapter { requested in
+            switch requested {
+            case self.identity: guardedApplication
+            case finderIdentity: finder
+            default: nil
+            }
+        }
+        var events: [FocusGuardEvidenceEvent] = []
+        adapter.attach(bringForward: {}, observeEvidence: { events.append($0) })
+        adapter.reconcile(world: try guardedFocusWorld())
+        defer { adapter.reconcile(world: .empty) }
+
+        adapter.handleActivation(processIdentity: finderIdentity, displayName: "Finder", isSelf: false)
+        XCTAssertNil(adapter.runtime.interception)
+        adapter.handleActivation(processIdentity: identity, displayName: "Guarded", isSelf: false)
+        adapter.stayFocused()
+        XCTAssertEqual(finder.activationCount, 1)
+        adapter.handleActivation(processIdentity: finderIdentity, displayName: "Finder", isSelf: false)
+        XCTAssertEqual(events.last, .resumptionConfirmed)
+    }
+
+    func testKernelStartDateIsStableForARunningProcess() throws {
+        let processIdentifier = ProcessInfo.processInfo.processIdentifier
+        let start = try XCTUnwrap(kernelStartDate(processIdentifier: processIdentifier))
+        XCTAssertEqual(kernelStartDate(processIdentifier: processIdentifier), start)
+        XCTAssertLessThanOrEqual(start, Date())
+        XCTAssertNil(kernelStartDate(processIdentifier: -1))
+    }
+
     func testStayFocusedClassifiesMissingPriorIdentityAndActivationRejection() throws {
         let guardedApplication = FakeApplication(identity: identity)
         let adapter = FocusGuardAdapter { requested in

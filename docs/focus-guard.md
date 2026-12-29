@@ -175,6 +175,9 @@ WHEN macOS shows a selected app again shortly after Guard hid it
 THE SYSTEM SHALL hide it again, unless Open once was chosen or guarding stopped,
 and SHALL fail open if it cannot keep the app hidden.
 
+WHEN Flowmo's window is on another desktop Space as a choice is offered  
+THE SYSTEM SHALL show the window on the Space in use.
+
 WHEN a selected app is still launching  
 THE SYSTEM SHALL keep trying to hide it for up to about ten seconds before failing open.
 

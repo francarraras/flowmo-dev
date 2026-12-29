@@ -1,12 +1,29 @@
 import AppKit
 import Combine
+import Darwin
 import FlowmoCore
+
+/// macOS gives no `launchDate` for some apps, such as Finder. The kernel start
+/// time exists for every process and stays the same for its whole lifetime.
+func kernelStartDate(processIdentifier: pid_t) -> Date? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, processIdentifier]
+    guard sysctl(&name, u_int(name.count), &info, &size, nil, 0) == 0, size > 0 else {
+        return nil
+    }
+    let start = info.kp_proc.p_un.__p_starttime
+    return Date(
+        timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000
+    )
+}
 
 private func processIdentity(
     for application: NSRunningApplication
 ) -> FocusGuardProcessIdentity? {
     guard let bundleIdentifier = application.bundleIdentifier,
-        let launchDate = application.launchDate
+        let launchDate = kernelStartDate(processIdentifier: application.processIdentifier)
+            ?? application.launchDate
     else { return nil }
     return FocusGuardProcessIdentity(
         processIdentifier: application.processIdentifier,
@@ -88,6 +105,8 @@ public final class FocusGuardAdapter: ObservableObject {
         self.bringForward = bringForward
         self.observeEvidence = observeEvidence
         var ids = FocusGuard.forbiddenBundleIdentifiers
+        // Finder can never be guarded, but it is a real place to return to.
+        ids.remove("com.apple.finder")
         if let mine = Bundle.main.bundleIdentifier {
             ids.insert(mine)
         }

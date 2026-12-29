@@ -211,15 +211,24 @@ public final class FlowmoSessionController: ObservableObject {
         isPinned = shouldPin
     }
 
+    static func presentGuardChoice(in window: NSWindow) {
+        // A window left on another Space stays there when raised. Ordering it
+        // out first lets it reopen on the Space the person is using.
+        if window.isVisible, !window.isOnActiveSpace, !window.styleMask.contains(.fullScreen) {
+            window.orderOut(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        // macOS can decline activation from the background; the Guard choice
+        // must still be visible above other apps.
+        window.orderFrontRegardless()
+    }
+
     public func startRunning() {
         startCloudSync()
         focusGuard.attach(
             bringForward: { [weak self] in
                 if let window = self?.attention.window {
-                    window.makeKeyAndOrderFront(nil)
-                    // macOS can decline activation from the background; the
-                    // Guard choice must still be visible above other apps.
-                    window.orderFrontRegardless()
+                    Self.presentGuardChoice(in: window)
                 }
                 NSApp.activate()
             },
