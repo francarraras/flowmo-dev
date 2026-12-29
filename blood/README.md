@@ -16,7 +16,8 @@ blood test
 
 `flowmo.preview.main` draws any screen without a session, and `flowmo.smoke.main` presses the real
 app's buttons while it opens Calculator and TextEdit. The smoke test takes over the screen for
-half a minute and needs `FLOWMO2_HOME` set to a throwaway folder.
+half a minute and needs `FLOWMO2_HOME` set to a throwaway folder. Leave the mouse and keyboard
+alone while it runs.
 
 ## How it fits together
 

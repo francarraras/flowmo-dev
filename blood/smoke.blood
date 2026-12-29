@@ -1,7 +1,17 @@
 /// Runs the real app against the real Mac and presses its buttons: `./smoke` opens Calculator and
 /// TextEdit, blocks Calculator, and checks what macOS did. It uses a throwaway folder, and exits 1
-/// if blocking didn't behave.
+/// if blocking didn't behave, or 3 if someone used the mouse or keyboard meanwhile, because then
+/// the app in front says nothing about Flowmo. `FLOWMO2_SHOTS=1` also saves screenshots, which
+/// macOS asks permission for.
 namespace flowmo.smoke
+
+@target(os: "macos")
+extern service Input {
+    fn idle(state: i32, event: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType"
+}
+
+const HARDWARE: i32 = 1
+const ANY_EVENT: u32 = 0xFFFF_FFFF
 
 const BLOCKED: str = "com.apple.calculator"
 const WORK: str = "com.apple.TextEdit"
@@ -10,7 +20,8 @@ priv fn launch(bundle: str) needs { std.sys.Process } {
     let _ = try { std.sys.Process.run(std.sys.argv_command(["/usr/bin/open", "-b", bundle.clone()]))? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
 }
 
-priv fn shot(dir: str, name: str) needs { std.sys.Process } {
+priv fn shot(dir: str, name: str) needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var("FLOWMO2_SHOTS") is .None { return }
     let _ = try { std.sys.Process.run(std.sys.argv_command(["/usr/sbin/screencapture", "-x", "${dir}/${name}.png"]))? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
 }
 
@@ -32,7 +43,7 @@ priv fn Tally.check(mut t: Tally, what: str, ok: bool, state: (str, bool)) needs
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, flowmo.mac.Cocoa, flowmo.mac.MacDesk } {
+    provide { std.sys.Host, ui.WindowHost, flowmo.mac.Cocoa, flowmo.mac.MacDesk, Input } {
         let dir = std.sys.Env.var("FLOWMO2_HOME") ?? ""
         if dir.is_empty() { std.sys.Stdio.eprintln("set FLOWMO2_HOME to a throwaway folder"); return 2 }
         let r = ui.app.Runner.open<ui.app.Main, flowmo.app.Msg>()
@@ -45,7 +56,8 @@ pub fn main() -> u8 {
         flowmo.window.send(mut r, mut s, .Boot)
 
         let step: u64 = 0
-        let next = std.sys.Clock.now() + 3_000_000_000
+        let started = std.sys.Clock.now()
+        let next = started + 3_000_000_000
         launch(BLOCKED)
         launch(WORK)
         while flowmo.window.turn(mut r, mut s) {
@@ -101,6 +113,12 @@ pub fn main() -> u8 {
             next = std.sys.Clock.now() + 3_000_000_000
         }
         t.check("every step ran and it quit when asked", step == 10, ("-", true))
-        if t.failed == 0 { 0 } else { 1 }
+        if t.failed == 0 { return 0 }
+        let ran = (std.sys.Clock.now() - started).to_f64() / 1e9
+        if Input.idle(HARDWARE, ANY_EVENT) < ran {
+            std.sys.Stdio.eprintln("Someone used this Mac during the test, so it proves nothing. Run it again hands off.")
+            return 3
+        }
+        1
     }
 }

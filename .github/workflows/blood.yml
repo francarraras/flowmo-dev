@@ -53,7 +53,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/smoke"
           blood build flowmo.smoke.main -o "$RUNNER_TEMP/flowmo-smoke"
-          FLOWMO2_HOME="$RUNNER_TEMP/smoke" perl -e 'alarm 120; exec @ARGV' "$RUNNER_TEMP/flowmo-smoke"
+          FLOWMO2_SHOTS=1 FLOWMO2_HOME="$RUNNER_TEMP/smoke" perl -e 'alarm 120; exec @ARGV' "$RUNNER_TEMP/flowmo-smoke"
 
       - name: Open the built app
         run: |
