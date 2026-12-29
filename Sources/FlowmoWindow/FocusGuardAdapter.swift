@@ -22,8 +22,7 @@ private func processIdentity(
     for application: NSRunningApplication
 ) -> FocusGuardProcessIdentity? {
     guard let bundleIdentifier = application.bundleIdentifier,
-        let launchDate = kernelStartDate(processIdentifier: application.processIdentifier)
-            ?? application.launchDate
+        let launchDate = kernelStartDate(processIdentifier: application.processIdentifier) ?? application.launchDate
     else { return nil }
     return FocusGuardProcessIdentity(
         processIdentifier: application.processIdentifier,
