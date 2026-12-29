@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+    <meta name="description" content="An open-ended focus timer. Work until you are ready to stop, then take the rest you earned.">
+    <meta name="theme-color" content="#090a0c">
+    <title>Flowmo</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body data-phase="idle">
+    <div class="sky" aria-hidden="true"><div class="planet"></div></div>
+    <main id="app">
+      <header>
+        <p id="phase">Flowmo</p>
+        <button id="sound" class="quiet" type="button" aria-pressed="true">Sound on</button>
+      </header>
+
+      <section id="session">
+        <h1 id="intention" hidden></h1>
+        <p id="prompt" hidden></p>
+
+        <form id="line" autocomplete="off">
+          <label id="line-label" for="text">Intention</label>
+          <input id="text" type="text" maxlength="500" enterkeyhint="go">
+        </form>
+
+        <p id="clock" role="timer" aria-live="off" hidden></p>
+        <div id="ring" hidden><span></span></div>
+        <p id="earned" hidden></p>
+        <ul id="facts" hidden></ul>
+
+        <div id="actions">
+          <button id="secondary" type="button" hidden></button>
+          <button id="primary" type="button"></button>
+        </div>
+      </section>
+
+      <section id="history" hidden>
+        <h1 tabindex="-1">History</h1>
+        <p class="empty">Completed sessions will appear here.</p>
+        <ol></ol>
+      </section>
+
+      <section id="data" hidden>
+        <h1 tabindex="-1">Data</h1>
+        <p>Everything you write stays in this browser. Clearing the browser’s site data removes it, so export a copy if you want to keep it.</p>
+        <div class="row">
+          <button id="download" class="quiet" type="button">Download</button>
+          <button id="copy" class="quiet" type="button">Copy</button>
+          <button id="delete" class="quiet" type="button">Delete all</button>
+        </div>
+      </section>
+
+      <p id="notice" role="status"></p>
+
+      <footer>
+        <span id="today"></span>
+        <nav>
+          <button id="open-history" class="quiet" type="button">History</button>
+          <button id="open-data" class="quiet" type="button">Data</button>
+          <button id="back" class="quiet" type="button" hidden>Back</button>
+        </nav>
+      </footer>
+      <noscript>Flowmo needs JavaScript to keep time.</noscript>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

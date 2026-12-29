@@ -4,6 +4,10 @@ Notable changes are recorded here.
 
 ## Unreleased
 
+- Added a browser version in `web/` with the same session loop, recovery, and
+  History. It keeps everything in the browser, makes no network requests, and
+  needs no build step. It is not hosted yet. One set of session scenarios now
+  runs against both the browser engine and `FlowmoCore`.
 - Added matching Canvas illustrations to the existing Mac/iPhone first-use
   tutorial. Native accessible instructions, Skip, replay, and one-time completion
   behavior are retained.

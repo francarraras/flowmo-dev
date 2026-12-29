@@ -54,6 +54,7 @@ docs remain authoritative, and mapped work is not necessarily shipped.
 - iPhone: `xcodebuild -project Apps/FlowmoPhone.xcodeproj -scheme FlowmoPhone -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES` (`app.flowmo.phone`).
 - CLI side door: `swift run flowmo status --json`
 - Living view: `swift run flowmo live`
+- Browser: `python3 -m http.server 8000 -d web`; tests: `cd web && node --test`
 - Core proofs: `swift run flowmo check`
 - Mac store: `~/.flowmo/world.json`, overridden by `FLOWMO_HOME`
 
