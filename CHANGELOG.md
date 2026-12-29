@@ -4,6 +4,11 @@ Notable changes are recorded here.
 
 ## Unreleased
 
+- Fixed Focus Guard letting a selected app back on screen when it was reopened
+  after being hidden. Guard now keeps checking for about a second, waits for a
+  launching app before giving up on the prompt, and orders Flowmo's window above
+  other apps even when macOS declines to activate it.
+
 ## 1.0 (8) — Release candidate
 
 - Kept the full iPhone Reflection prompt readable at the largest text sizes

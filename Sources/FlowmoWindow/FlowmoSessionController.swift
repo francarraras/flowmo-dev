@@ -215,7 +215,12 @@ public final class FlowmoSessionController: ObservableObject {
         startCloudSync()
         focusGuard.attach(
             bringForward: { [weak self] in
-                self?.attention.window?.makeKeyAndOrderFront(nil)
+                if let window = self?.attention.window {
+                    window.makeKeyAndOrderFront(nil)
+                    // macOS can decline activation from the background; the
+                    // Guard choice must still be visible above other apps.
+                    window.orderFrontRegardless()
+                }
                 NSApp.activate()
             },
             observeEvidence: { [evidence = self.evidence] event in
